@@ -108,6 +108,11 @@ def _seed_keeper(
                     "total_points": 3,
                     "yellow_cards": 0,
                     "red_cards": 0,
+                    "goals_scored": 0,
+                    "assists": 0,
+                    "saves": saves[gw - 1],
+                    "penalties_saved": 0,
+                    "goals_conceded": 0,
                     "kickoff_time": kickoff,
                 }
             ],
@@ -199,13 +204,11 @@ def test_the_target_is_per_ninety_not_per_match(connection, predictor) -> None:
     assert frame["saves_per_90"].to_list() == pytest.approx([3.0, 3.0])
 
 
-def test_a_leg_the_fpl_join_misses_has_no_target(
-    connection, predictor
-) -> None:
-    """Null only ever means the join missed, and that row cannot be fit."""
+def test_a_leg_with_no_save_count_has_no_target(connection, predictor) -> None:
+    """A null count cannot be fit."""
     _seed_fixtures(connection)
     _seed_keeper(connection, saves=(1, 2))
-    connection.execute("DELETE FROM player_match_fpl")
+    connection.execute("UPDATE player_match SET saves = NULL")
 
     assert predictor.build_training_data().is_empty()
 

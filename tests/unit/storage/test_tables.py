@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS player_match (
     total_points BIGINT,
     yellow_cards BIGINT,
     red_cards BIGINT,
+    goals_scored BIGINT,
+    assists BIGINT,
+    saves BIGINT,
+    penalties_saved BIGINT,
+    goals_conceded BIGINT,
     kickoff_time TIMESTAMP,
     PRIMARY KEY (season, gw, element, opponent)
 )

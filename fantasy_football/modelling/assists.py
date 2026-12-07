@@ -60,37 +60,6 @@ MINUTES_FLOOR = 30
 SCORING_MINUTES_FLOOR = DEFCON_MINUTES_FLOOR
 
 
-def assists_count_sql(fpl: str = "af") -> str:
-    """Return FPL's assist count.
-
-    Aliased rather than fixed so a caller can point it at whichever
-    same expression off its own joins. One definition, two aliasings --
-    a second spelling of this is how the components quietly stop summing
-    to the total.
-
-    Parameters
-    ----------
-    fpl : str, optional
-        Alias of the ``player_match_fpl`` relation.
-
-    Returns
-    -------
-    str
-        A scalar expression, unaliased.
-    """
-    return f"{fpl}.assists"
-
-
-# The assist source at match grain. The assists head reads it to build
-# its target.
-ASSISTS_JOINS = """
-LEFT JOIN player_match_fpl AS af
-    ON  af.season        = m.season
-    AND af.gw            = m.gw
-    AND af.element       = m.element
-    AND af.opponent_team = m.opponent"""
-
-
 @dataclass(frozen=True, slots=True)
 class AssistsMetrics:
     """Scores for the assists head over one fold.
@@ -132,7 +101,7 @@ class AssistsRatePredictor(PositionPointsPredictor):
     TRAINING_SEASONS = TRAINING_SEASONS
     WEIGHT_COLUMN = "minutes"
     EXTRA_COLUMNS = (
-        f"{assists_count_sql()} AS assists",
+        "m.assists AS assists",
         "m.minutes AS minutes",
     )
     # A null flag means the form join missed entirely, which is the same
@@ -179,16 +148,7 @@ class AssistsRatePredictor(PositionPointsPredictor):
     @override
     def target_sql(self) -> str:
         """Return assists per 90, as FPL published them."""
-        return (
-            f"{assists_count_sql()} * 90.0 "
-            "/ nullif(m.minutes, 0) AS assists_per_90"
-        )
-
-    @property
-    @override
-    def extra_joins(self) -> str:
-        """Join the FPL match table at match grain."""
-        return ASSISTS_JOINS
+        return "m.assists * 90.0 / nullif(m.minutes, 0) AS assists_per_90"
 
     @property
     @override
@@ -210,9 +170,8 @@ class AssistsRatePredictor(PositionPointsPredictor):
 
         A cameo's per-90 rate is arithmetic noise with enormous
         leverage. A no-form row teaches the model that the imputed
-        median is predictive. The count is null wherever the FPL join
-        missed, which is every leg of a season Vaastav has not
-        published; such a leg has no target at all.
+        median is predictive. A leg with no published count has no target
+        at all.
 
         All three are still *scored*, and there a debutant's rates come
         back as the pooled median. The flag lets the model know it is
@@ -223,7 +182,7 @@ class AssistsRatePredictor(PositionPointsPredictor):
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
             f"\n  AND mf.{NO_FORM_COLUMN} = 0"
-            f"\n  AND {assists_count_sql()} IS NOT NULL"
+            "\n  AND m.assists IS NOT NULL"
         )
 
     @override

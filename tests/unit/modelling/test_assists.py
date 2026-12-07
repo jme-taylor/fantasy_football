@@ -108,6 +108,11 @@ def _seed_player(
                     "total_points": total_points,
                     "yellow_cards": 0,
                     "red_cards": 0,
+                    "goals_scored": goals[gw - 1],
+                    "assists": assists[gw - 1],
+                    "saves": 0,
+                    "penalties_saved": 0,
+                    "goals_conceded": 0,
                     "kickoff_time": kickoff,
                 }
             ],
@@ -186,9 +191,9 @@ def test_target_reads_fpls_count_and_not_the_stricter_feed(
     """FPL settles the assist, so FPL's count is the target.
 
     The two feeds do not measure the same event -- FPL pays for a
-    penalty won and a rebound, FCI does not -- so unlike the goals head
-    there is no fallback here. The seed gives the two sources
-    deliberately different counts, and FCI's must not reach the target.
+    penalty won and a rebound, FCI does not. The seed gives the two
+    sources deliberately different counts, and FCI's must not reach the
+    target.
     """
     _seed_fixtures(connection)
     _seed_player(connection, assists=(1, 2))
@@ -200,11 +205,11 @@ def test_target_reads_fpls_count_and_not_the_stricter_feed(
     assert frame["assists"].item() == 2
 
 
-def test_a_leg_the_fpl_join_misses_has_no_target(connection) -> None:
-    """Null only ever means the join missed, and that row cannot be fit."""
+def test_a_leg_with_no_assist_count_has_no_target(connection) -> None:
+    """A null count cannot be fit."""
     _seed_fixtures(connection)
     _seed_player(connection, assists=(1, 2))
-    connection.execute("DELETE FROM player_match_fpl")
+    connection.execute("UPDATE player_match SET assists = NULL")
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
     assert predictor.build_training_data().is_empty()

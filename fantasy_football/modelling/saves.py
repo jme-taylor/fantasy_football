@@ -54,35 +54,6 @@ SCORING_MINUTES_FLOOR = CONCEDING_SCORING_FLOOR
 MINUTES_FLOOR = 60
 
 
-def saves_count_sql(fpl: str = "sf") -> str:
-    """Return FPL's save count.
-
-    Aliased rather than fixed so a caller can point it at its own joins.
-    One definition, two aliasings -- a second spelling is how a target
-    and the points it is paid quietly stop agreeing.
-
-    Parameters
-    ----------
-    fpl : str, optional
-        Alias of the ``player_match_fpl`` relation.
-
-    Returns
-    -------
-    str
-        A scalar expression, unaliased.
-    """
-    return f"{fpl}.saves"
-
-
-# The save source at match grain.
-SAVES_JOINS = """
-LEFT JOIN player_match_fpl AS sf
-    ON  sf.season        = m.season
-    AND sf.gw            = m.gw
-    AND sf.element       = m.element
-    AND sf.opponent_team = m.opponent"""
-
-
 @dataclass(frozen=True, slots=True)
 class SavesMetrics:
     """Scores for the saves head over one fold.
@@ -120,7 +91,7 @@ class SavesRatePredictor(PositionPointsPredictor):
     OPPOSITION_PREFIX = OPPOSITION_PREFIX
     WEIGHT_COLUMN = "minutes"
     EXTRA_COLUMNS = (
-        f"{saves_count_sql()} AS saves",
+        "m.saves AS saves",
         "m.minutes AS minutes",
     )
 
@@ -146,16 +117,7 @@ class SavesRatePredictor(PositionPointsPredictor):
     @override
     def target_sql(self) -> str:
         """Return saves per 90, as FPL published them."""
-        return (
-            f"{saves_count_sql()} * 90.0 "
-            "/ nullif(m.minutes, 0) AS saves_per_90"
-        )
-
-    @property
-    @override
-    def extra_joins(self) -> str:
-        """Join the FPL match table at match grain."""
-        return SAVES_JOINS
+        return "m.saves * 90.0 / nullif(m.minutes, 0) AS saves_per_90"
 
     @property
     @override
@@ -168,15 +130,14 @@ class SavesRatePredictor(PositionPointsPredictor):
     def training_row_filter(self) -> str:
         """Drop cameos and legs with no published save count.
 
-        The count is null wherever the FPL join missed, which is every
-        leg of a season Vaastav has not published; such a leg has no
-        target at all. Both restrictions are fit-only -- the rows are
+        A leg with no published count has no target at all. Both
+        restrictions are fit-only -- the rows are
         still scored, or the keeper loses his whole composed prediction
         rather than just his saves term.
         """
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
-            f"\n  AND {saves_count_sql()} IS NOT NULL"
+            "\n  AND m.saves IS NOT NULL"
         )
 
     @override

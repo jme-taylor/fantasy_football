@@ -90,6 +90,11 @@ def _seed_one_match(
                 "total_points": 2,
                 "yellow_cards": 0,
                 "red_cards": 0,
+                "goals_scored": 0,
+                "assists": 0,
+                "saves": 0,
+                "penalties_saved": 0,
+                "goals_conceded": 0,
                 "kickoff_time": GW1_KICKOFF,
             }
         ],
