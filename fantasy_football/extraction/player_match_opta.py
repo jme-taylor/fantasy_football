@@ -27,6 +27,7 @@ from fantasy_football.extraction.seasons import (
     season_long_to_short,
     season_short_to_long,
 )
+from fantasy_football.storage.coverage import FCI_EMPTY_COLUMNS
 from fantasy_football.storage.tables import PLAYER_MATCH_OPTA
 
 if TYPE_CHECKING:
@@ -48,6 +49,69 @@ _MATCHSTATS_PATH_RE = re.compile(
     r"^data/(\d{4}-\d{4})/(?:By Gameweek|playermatchstats)/GW(\d+)/"
     r"playermatchstats\.csv$"
 )
+
+
+# From 2026-27 FCI writes a zero stat as null: a player with no shots
+# gets null ``xg``, ``total_shots`` and ``shots_on_target`` where earlier
+# seasons stored 0, and keepers get null ``goals`` while outfielders get
+# null ``saves``. The per-90 windows in ``features/match_form.py`` drop
+# null-stat minutes from the denominator, so left alone this inflates
+# 2026-27 rates (xG per 90 roughly doubled for defenders, issue #57).
+# ``xa`` is filled too, even where ``chances_created > 0``: 2026-27 never
+# stores ``xa = 0`` beside a chance created, though earlier seasons do,
+# so those nulls are values that round to 0.00.
+SPARSE_ZERO_SEASONS: frozenset[str] = frozenset({"2026-27"})
+
+# Columns never zero-filled: identifiers, the minute markers, and the
+# physical-tracking columns, where null means "not tracked", not zero.
+_NOT_ZERO_FILLED: frozenset[str] = frozenset(
+    {
+        "season",
+        "gw",
+        "element",
+        "match_id",
+        "competition",
+        "minutes_played",
+        "start_min",
+        "finish_min",
+        *FCI_EMPTY_COLUMNS,
+    }
+)
+
+
+def fill_sparse_zeros(frame: pl.DataFrame) -> pl.DataFrame:
+    """Restore the zeros FCI encodes as null in one gameweek file.
+
+    A null is set to 0 only when it is (a) on a row with data, i.e.
+    ``touches`` is present -- unused substitutes have no data at all and
+    stay null -- and (b) in a column the file actually carries, i.e. at
+    least one non-null value. A column FCI did not publish that
+    gameweek (``tackles`` throughout 2026-27) is unknown, not zero.
+
+    Parameters
+    ----------
+    frame : pl.DataFrame
+        One gameweek, already conformed to ``PLAYER_MATCH_OPTA``.
+
+    Returns
+    -------
+    pl.DataFrame
+        The frame with sparse-encoded zeros restored.
+    """
+    has_data = pl.col("touches").is_not_null()
+    fillable = [
+        column
+        for column in frame.columns
+        if column not in _NOT_ZERO_FILLED
+        and frame[column].null_count() < frame.height
+    ]
+    return frame.with_columns(
+        pl.when(has_data)
+        .then(pl.col(column).fill_null(0))
+        .otherwise(pl.col(column))
+        .alias(column)
+        for column in fillable
+    )
 
 
 def parse_competition(match_id: str) -> str | None:
@@ -220,9 +284,12 @@ class FciMatchStatsLoader:
                     pl.lit(gw, dtype=pl.Int64).alias("gw"),
                 )
             )
-            frames.append(
-                PLAYER_MATCH_OPTA.coerce(PLAYER_MATCH_OPTA.conform(shaped))
+            stored = PLAYER_MATCH_OPTA.coerce(
+                PLAYER_MATCH_OPTA.conform(shaped)
             )
+            if season in SPARSE_ZERO_SEASONS:
+                stored = fill_sparse_zeros(stored)
+            frames.append(stored)
         if not frames:
             logger.info("FCI has no match stats for season %s yet.", season)
             return PLAYER_MATCH_OPTA.coerce(

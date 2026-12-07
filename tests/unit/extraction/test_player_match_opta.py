@@ -280,3 +280,70 @@ def test_load_leaves_a_populated_current_season_untouched_on_empty_fetch(
 
     assert PLAYER_MATCH_OPTA.load(db).height == 2
     assert "2026-27" in caplog.text
+
+
+def _sparse_frame() -> pl.DataFrame:
+    """Return an FCI 2026-27-shaped file using null-as-zero encoding.
+
+    Row 0 is an outfielder who took no shots: FCI leaves ``xg``,
+    ``total_shots`` and ``xa`` null rather than writing 0. Row 1 shot.
+    Row 2 is an unused substitute with no data at all -- ``touches`` is
+    null too. ``tackles`` is absent from the file, as it is from every
+    2026-27 gameweek.
+    """
+    return pl.DataFrame(
+        {
+            "player_id": [1, 2, 3],
+            "match_id": ["26-27-prem-arsenal-v-chelsea"] * 3,
+            "minutes_played": [90, 90, 0],
+            "touches": [55, 60, None],
+            "xg": [None, 0.4, None],
+            "total_shots": [None, 2, None],
+            "xa": [None, 0.1, None],
+            "top_speed": [None, 33.1, None],
+        }
+    )
+
+
+def _load(mocker, frame: pl.DataFrame, season: str) -> pl.DataFrame:
+    """Run ``load_season`` over a single mocked gameweek file."""
+    loader = FciMatchStatsLoader()
+    mocker.patch.object(
+        loader, "matchstats_paths", return_value={1: "data/x/GW1/f.csv"}
+    )
+    mocker.patch.object(loader.extractor, "_read_csv", return_value=frame)
+    return loader.load_season(season).sort("element")
+
+
+def test_load_season_fills_sparse_zeros_on_rows_with_data(mocker):
+    """A no-shot 2026-27 appearance stores 0 xG, as earlier seasons do."""
+    frame = _load(mocker, _sparse_frame(), "2026-27")
+    assert frame["xg"].to_list()[:2] == [0.0, 0.4]
+    assert frame["total_shots"].to_list()[:2] == [0, 2]
+    assert frame["xa"].to_list()[:2] == [0.0, 0.1]
+
+
+def test_load_season_leaves_an_empty_row_null(mocker):
+    """A row with no FCI data at all is not zero-filled."""
+    frame = _load(mocker, _sparse_frame(), "2026-27")
+    empty = frame.filter(pl.col("element") == 3).row(0, named=True)
+    assert empty["xg"] is None
+    assert empty["total_shots"] is None
+
+
+def test_load_season_leaves_a_column_missing_from_the_file_null(mocker):
+    """A column FCI did not publish is unknown, not zero."""
+    frame = _load(mocker, _sparse_frame(), "2026-27")
+    assert frame["tackles"].to_list() == [None, None, None]
+
+
+def test_load_season_does_not_zero_fill_tracking_columns(mocker):
+    """A missing top speed means not tracked, never 0 km/h."""
+    frame = _load(mocker, _sparse_frame(), "2026-27")
+    assert frame["top_speed"].to_list() == [None, 33.1, None]
+
+
+def test_load_season_leaves_dense_seasons_untouched(mocker):
+    """Before 2026-27 FCI wrote zeros, so a null there stays null."""
+    frame = _load(mocker, _sparse_frame(), "2025-26")
+    assert frame["xg"].to_list() == [None, 0.4, None]
