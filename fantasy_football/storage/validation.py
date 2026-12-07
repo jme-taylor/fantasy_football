@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from fantasy_football.storage.tables import (
+    PLAYER_MATCH,
     PLAYER_MATCH_FPL,
     PLAYER_MATCH_OPTA,
 )
@@ -127,3 +128,46 @@ def validate_overlap(connection: "DuckDBPyConnection") -> pl.DataFrame:
             row["disagreement_rate"] * 100,
         )
     return report
+
+
+def stale_tables(
+    connection: "DuckDBPyConnection", max_lag: int = 1
+) -> list[str]:
+    """Warn about provider tables lagging ``player_match``'s latest gameweek.
+
+    Parameters
+    ----------
+    connection : duckdb.DuckDBPyConnection
+        An open connection.
+    max_lag : int, optional
+        Gameweeks a table may trail by before it counts as stale.
+
+    Returns
+    -------
+    list[str]
+        Names of the stale tables.
+    """
+    latest = connection.sql(
+        f"SELECT season, max(gw) FROM {PLAYER_MATCH.name} "
+        "GROUP BY season ORDER BY season DESC LIMIT 1"
+    ).fetchone()
+    if latest is None:
+        return []
+    season, gw = latest
+    stale = []
+    for table in (PLAYER_MATCH_FPL, PLAYER_MATCH_OPTA):
+        (table_gw,) = connection.execute(
+            f"SELECT coalesce(max(gw), 0) FROM {table.name} WHERE season = ?",
+            [season],
+        ).fetchone() or (0,)
+        if gw - table_gw > max_lag:
+            logger.warning(
+                "%s is at %s GW%d, %d gameweeks behind %s.",
+                table.name,
+                season,
+                table_gw,
+                gw - table_gw,
+                PLAYER_MATCH.name,
+            )
+            stale.append(table.name)
+    return stale

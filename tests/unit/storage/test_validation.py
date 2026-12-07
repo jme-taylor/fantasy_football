@@ -2,8 +2,14 @@
 
 import polars as pl
 
+from fantasy_football.storage.tables import (
+    PLAYER_MATCH,
+    PLAYER_MATCH_FPL,
+    PLAYER_MATCH_OPTA,
+)
 from fantasy_football.storage.validation import (
     compare_overlap,
+    stale_tables,
     validate_overlap,
 )
 
@@ -128,3 +134,30 @@ def test_validate_overlap_on_empty_tables_returns_zero_rows_compared(db):
     """With nothing loaded, validation reports no comparisons, not a crash."""
     result = validate_overlap(db)
     assert result["compared"].to_list() == [0] * result.height
+
+
+def _seed_gws(db, table, key: str, gws: list[int]) -> None:
+    """Write one row per gameweek of the live season, keyed by ``key``."""
+    rows = pl.DataFrame(
+        {"season": "2026-27", "gw": gws, "element": 1, key: gws}
+    )
+    table.append(db, table.conform(rows))
+
+
+def test_stale_tables_flags_a_table_lagging_the_spine(db):
+    """Vaastav four gameweeks behind is stale; FCI one behind is not."""
+    _seed_gws(db, PLAYER_MATCH, "opponent", [10, 14])
+    _seed_gws(db, PLAYER_MATCH_FPL, "fixture", [10])
+    _seed_gws(db, PLAYER_MATCH_OPTA, "match_id", [13])
+    assert stale_tables(db) == [PLAYER_MATCH_FPL.name]
+
+
+def test_stale_tables_flags_a_table_missing_the_season(db):
+    """A provider with no rows for the live season is stale too."""
+    _seed_gws(db, PLAYER_MATCH, "opponent", [3])
+    assert stale_tables(db) == [PLAYER_MATCH_FPL.name, PLAYER_MATCH_OPTA.name]
+
+
+def test_stale_tables_on_empty_tables_flags_nothing(db):
+    """With nothing loaded there is no spine to lag."""
+    assert stale_tables(db) == []

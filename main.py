@@ -122,6 +122,7 @@ from fantasy_football.storage.tables import (
     TM_MARKET_VALUE,
     TM_PLAYER_MAP,
 )
+from fantasy_football.storage.validation import stale_tables
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -496,6 +497,7 @@ def main(
         load_player_identity_data(connection, CURRENT_SEASON)
         load_player_snapshot(CURRENT_SEASON, connection)
         check_prior_season_loaded(connection, CURRENT_SEASON)
+        stale_tables(connection)
         check_transfermarkt_freshness(connection, CURRENT_SEASON)
 
         # TODO(JT): Add a single method to predictor to do all of these in
