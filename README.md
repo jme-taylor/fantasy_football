@@ -127,12 +127,17 @@ frames; downstream code reads frames back. The tables are:
   per-position points models.
 * **`team_fixture`** — one row per `(season, gw, team, opposition)` with
   home/away and kickoff time.
-* **`player_match`** — one row per `(season, gw, element, opponent)` (minutes
-  and points only), **not** collapsed across double gameweeks. The training
-  substrate for the minutes-played model.
+* **`player_match`** — one row per `(season, gw, element, opponent)`
+  (minutes, points, cards, goals, assists, saves, penalties saved and goals
+  conceded), **not** collapsed across double gameweeks. Filled from Vaastav
+  historically and the FPL API for the live season, so it is the source for
+  any FPL stat that must not lag. The training substrate for the
+  minutes-played model and the goals, assists and saves targets.
 * **`player_match_fpl`** — Vaastav's full per-fixture stat set, one row per
   `(season, gw, element, fixture)`, keeping every column the source
-  publishes rather than the eight `player_match` narrows to.
+  publishes rather than the subset `player_match` narrows to. Vaastav lags
+  the live season; the pipeline warns when it falls more than a gameweek
+  behind `player_match`.
 * **`player_match_opta`** — FCI's Opta-grade per-fixture stat set from
   2024-25 onwards, one row per `(season, gw, element, match_id)`, covering
   every competition a player appeared in, not just the Premier League.
