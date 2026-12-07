@@ -168,6 +168,9 @@ def seed_model_frame() -> Callable[..., None]:
                     "opponent": opponent,
                     "is_home": is_home,
                     "minutes": 90,
+                    "saves": 3,
+                    "assists": 0,
+                    "goals_scored": 0,
                     "kickoff_time": kickoff,
                 }
                 for gw, element, opponent, is_home, kickoff in [
@@ -203,10 +206,7 @@ def seed_model_frame() -> Callable[..., None]:
                 ]
             ],
         )
-        # The FPL match rows the counted targets are read off. Seeded
-        # for every leg so a head whose target is an FPL count -- saves,
-        # assists, goals -- has one here rather than being filtered out
-        # of the frame entirely.
+        # The FPL match rows the conceding target is read off.
         append_rows(
             PLAYER_MATCH_FPL,
             connection,
@@ -323,6 +323,9 @@ def seed_forward_history() -> Callable[..., None]:
                     "opponent": opponent,
                     "is_home": is_home,
                     "minutes": 90,
+                    "saves": 3,
+                    "assists": 0,
+                    "goals_scored": 0,
                     "kickoff_time": kickoff,
                 }
                 for gw, element, opponent, is_home, kickoff in [

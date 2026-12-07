@@ -112,6 +112,7 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
     frame : pl.DataFrame
         Per-fixture rows carrying ``season, gw, element, opponent_team,
         was_home, minutes, total_points, yellow_cards, red_cards,
+        goals_scored, assists, saves, penalties_saved, goals_conceded,
         kickoff_time``.
 
     Returns
@@ -119,6 +120,7 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
     pl.DataFrame
         One row per fixture with columns ``season, gw, element, opponent,
         is_home, minutes, total_points, yellow_cards, red_cards,
+        goals_scored, assists, saves, penalties_saved, goals_conceded,
         kickoff_time``.
     """
     selected = frame.select(
@@ -131,6 +133,11 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
         pl.col("total_points"),
         pl.col("yellow_cards"),
         pl.col("red_cards"),
+        pl.col("goals_scored"),
+        pl.col("assists"),
+        pl.col("saves"),
+        pl.col("penalties_saved"),
+        pl.col("goals_conceded"),
         # strict=False: Vaastav emits blank kickoff_time for a handful of
         # rows, and one bad value in a ~150k-row CSV would otherwise abort
         # the whole historic load. A bad value becomes a null instead.

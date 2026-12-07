@@ -13,7 +13,6 @@ from fantasy_football.storage.database import get_connection
 from fantasy_football.storage.lookups import register_lookups
 from fantasy_football.storage.tables import (
     PLAYER_MATCH,
-    PLAYER_MATCH_FPL,
     PLAYER_MATCH_OPTA,
     PLAYER_SEASON,
     PLAYER_WEEK,
@@ -91,6 +90,7 @@ def _build(
                 if yellow_cards is not None
                 else {}
             ),
+            **({"saves": saves} if saves is not None else {}),
         },
     )
     _append(
@@ -132,20 +132,6 @@ def _build(
             **({"recoveries": recoveries} if recoveries is not None else {}),
         },
     )
-    if saves is not None:
-        _append(
-            PLAYER_MATCH_FPL,
-            connection,
-            {
-                "season": [SEASON] * count,
-                "gw": gws,
-                "element": [1] * count,
-                "fixture": gws,
-                "opponent_team": opponents,
-                "minutes": minutes,
-                "saves": saves,
-            },
-        )
     register_lookups(connection)
     return connection
 
@@ -242,7 +228,9 @@ def test_duplicate_stat_names_are_rejected() -> None:
 
 def test_goalkeeper_stats_are_valid_against_their_own_source() -> None:
     """The keeper list must pass the guard for the table it comes from."""
-    match_form.validate_stats(match_form.GK_FPL_PER90_STATS, source="fpl")
+    match_form.validate_stats(
+        match_form.GK_FPL_PER90_STATS, source="player_match"
+    )
 
 
 def test_goalkeeper_stats_stay_out_of_the_shared_lists() -> None:
@@ -308,8 +296,8 @@ def test_discipline_stats_stay_out_of_the_shared_lists() -> None:
 def test_cards_come_from_the_spine_not_a_provider_table() -> None:
     """The spine is the one relation filled for every season.
 
-    Vaastav stops at 2025-26 and FCI has never published cards, so a
-    provider-sourced card column is null for the live season.
+    Vaastav lags the live season and FCI has never published cards, so
+    a provider-sourced card column goes null for recent gameweeks.
     """
     assert set(match_form.MATCH_PER90_STATS) == {"yellow_cards", "red_cards"}
     assert not set(match_form.FPL_PER90_STATS) & {"yellow_cards", "red_cards"}
@@ -330,7 +318,9 @@ def test_the_assist_rate_comes_from_the_same_source_as_the_target() -> None:
     """
     assert "assists" in match_form.FPL_PER90_STATS
     assert "assists" not in match_form.PER90_STATS
-    match_form.validate_stats(match_form.FPL_PER90_STATS, source="fpl")
+    match_form.validate_stats(
+        match_form.FPL_PER90_STATS, source="player_match"
+    )
 
 
 def test_goalkeeper_rate_uses_prior_matches_only(tmp_path: Path) -> None:
@@ -350,9 +340,11 @@ def test_goalkeeper_rate_uses_prior_matches_only(tmp_path: Path) -> None:
     assert frame["saves_per90_rolling_5"].to_list()[2] == 3.0
 
 
-def test_card_stats_are_validated_against_the_fpl_table() -> None:
-    """Cards live in player_match_fpl, not the Opta table."""
-    match_form.validate_stats(match_form.FPL_PER90_STATS, source="fpl")
+def test_spine_stats_are_validated_against_player_match() -> None:
+    """Spine stats live in player_match, not the Opta table."""
+    match_form.validate_stats(
+        match_form.MATCH_RATE_STATS, source="player_match"
+    )
     # The same names are not Opta columns, and must not silently pass.
     with pytest.raises(ValueError, match="Not player_match_opta columns"):
         match_form.validate_stats(("yellow_cards",))
@@ -1021,6 +1013,7 @@ def _build_club(
                 "opponent": opponents,
                 "is_home": home,
                 "minutes": [90] * 3,
+                "goals_scored": (goals or {}).get(element, [0] * 3),
                 "kickoff_time": kickoffs,
             },
         )
@@ -1042,21 +1035,6 @@ def _build_club(
                 "xg": [0.2] * 3,
                 "penalties_scored": pens[element],
                 "penalties_missed": [0] * 3,
-            },
-        )
-        _append(
-            PLAYER_MATCH_FPL,
-            connection,
-            {
-                "season": [SEASON] * 3,
-                "gw": gws,
-                "element": [element] * 3,
-                "fixture": gws,
-                "opponent_team": opponents,
-                "minutes": [90] * 3,
-                "yellow_cards": [0] * 3,
-                "red_cards": [0] * 3,
-                "goals_scored": (goals or {}).get(element, [0] * 3),
             },
         )
     register_lookups(connection)

@@ -117,6 +117,11 @@ def _seed_player(
                     "total_points": total_points,
                     "yellow_cards": yellow_cards[gw - 1],
                     "red_cards": red_cards[gw - 1],
+                    "goals_scored": 0,
+                    "assists": 0,
+                    "saves": 0,
+                    "penalties_saved": 0,
+                    "goals_conceded": 0,
                     "kickoff_time": kickoff,
                 }
             ],

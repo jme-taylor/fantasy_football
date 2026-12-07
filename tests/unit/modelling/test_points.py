@@ -323,6 +323,7 @@ def _seed_prior_season_match(connection, position: str) -> None:
                 "opponent": TEAM_IDS[ARSENAL],
                 "is_home": True,
                 "minutes": 90,
+                "saves": 3,
                 "kickoff_time": GW1_KICKOFF - timedelta(days=90),
             }
         ],

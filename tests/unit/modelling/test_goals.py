@@ -101,6 +101,11 @@ def _seed_player(
                     "total_points": total_points,
                     "yellow_cards": 0,
                     "red_cards": 0,
+                    "goals_scored": goals[gw - 1],
+                    "assists": 0,
+                    "saves": 0,
+                    "penalties_saved": 0,
+                    "goals_conceded": 0,
                     "kickoff_time": kickoff,
                 }
             ],
@@ -169,13 +174,8 @@ def _seed_fixtures(connection) -> None:
 # --- What the model predicts ------------------------------------------
 
 
-def test_target_prefers_fpls_own_published_count(connection) -> None:
-    """FPL's count wins wherever it exists.
-
-    The seed gives the two sources deliberately different counts. FPL's
-    is what the points were actually settled on, and it is what the
-    residual deducts, so it has to be what the target reads.
-    """
+def test_target_reads_fpls_count_not_optas(connection) -> None:
+    """The target is the count FPL settled the points on."""
     _seed_fixtures(connection)
     _seed_player(connection, goals=(1, 2))
     predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
@@ -186,17 +186,16 @@ def test_target_prefers_fpls_own_published_count(connection) -> None:
     assert frame["goals_scored"].item() == 2
 
 
-def test_target_falls_back_to_the_opta_feed(connection) -> None:
-    """Vaastav stops at 2025-26; the live season needs the fallback."""
+def test_target_survives_a_lagging_vaastav_table(connection) -> None:
+    """Vaastav trails the live season; the spine does not."""
     _seed_fixtures(connection)
-    _seed_player(connection, goals=(0, 0))
+    _seed_player(connection, goals=(1, 2))
     connection.execute("DELETE FROM player_match_fpl")
     predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
 
     frame = predictor.build_training_data()
 
-    # The Opta seed carries five more goals than the FPL one.
-    assert frame["goals_scored"].item() == 5
+    assert frame["goals_scored"].item() == 2
 
 
 def test_the_target_is_per_ninety_not_per_match(connection) -> None:

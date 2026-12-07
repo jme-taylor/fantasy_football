@@ -711,6 +711,11 @@ def _seed_minutes_tables(connection: duckdb.DuckDBPyConnection) -> None:
                 "total_points": [6, 0, 5, 1],
                 "yellow_cards": [0, 0, 1, 0],
                 "red_cards": [0, 0, 0, 0],
+                "goals_scored": [0, 0, 0, 0],
+                "assists": [0, 0, 0, 0],
+                "saves": [0, 0, 0, 0],
+                "penalties_saved": [0, 0, 0, 0],
+                "goals_conceded": [0, 0, 0, 0],
                 "kickoff_time": [kickoffs[0]] * 2 + [kickoffs[1]] * 2,
             }
         ),

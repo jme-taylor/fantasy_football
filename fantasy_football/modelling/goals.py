@@ -66,44 +66,6 @@ MINUTES_FLOOR = 30
 SCORING_MINUTES_FLOOR = DEFCON_MINUTES_FLOOR
 
 
-def goals_count_sql(fpl: str = "gf", opta: str = "go") -> str:
-    """Return the goal count, preferring FPL's own published figure.
-
-    Aliased rather than fixed so a caller can point it at whichever
-    same expression off its own joins. One definition, two aliasings --
-    a second spelling of this is how the components quietly stop summing
-    to the total.
-
-    Parameters
-    ----------
-    fpl : str, optional
-        Alias of the ``player_match_fpl`` relation.
-    opta : str, optional
-        Alias of the ``opta_match`` relation.
-
-    Returns
-    -------
-    str
-        A scalar expression, unaliased.
-    """
-    return f"coalesce({fpl}.goals_scored, {opta}.goals)"
-
-
-# Both goal sources at match grain. The goals head reads them to build
-# its target.
-GOALS_JOINS = """
-LEFT JOIN player_match_fpl AS gf
-    ON  gf.season        = m.season
-    AND gf.gw            = m.gw
-    AND gf.element       = m.element
-    AND gf.opponent_team = m.opponent
-LEFT JOIN opta_match AS go
-    ON  go.season   = m.season
-    AND go.gw       = m.gw
-    AND go.element  = m.element
-    AND go.opponent = m.opponent"""
-
-
 @dataclass(frozen=True, slots=True)
 class GoalsMetrics:
     """Scores for the goals head over one fold.
@@ -152,7 +114,7 @@ class GoalsRatePredictor(PositionPointsPredictor):
     TRAINING_SEASONS = TRAINING_SEASONS
     WEIGHT_COLUMN = "minutes"
     EXTRA_COLUMNS = (
-        f"{goals_count_sql()} AS goals_scored",
+        "m.goals_scored AS goals_scored",
         "m.minutes AS minutes",
     )
     # A null flag means the form join missed entirely, which is the same
@@ -188,17 +150,8 @@ class GoalsRatePredictor(PositionPointsPredictor):
     @property
     @override
     def target_sql(self) -> str:
-        """Return goals per 90, from whichever source published them."""
-        return (
-            f"{goals_count_sql()} * 90.0 "
-            "/ nullif(m.minutes, 0) AS goals_per_90"
-        )
-
-    @property
-    @override
-    def extra_joins(self) -> str:
-        """Join both goal sources at match grain."""
-        return GOALS_JOINS
+        """Return goals per 90, as FPL published them."""
+        return "m.goals_scored * 90.0 / nullif(m.minutes, 0) AS goals_per_90"
 
     @property
     @override
@@ -221,8 +174,8 @@ class GoalsRatePredictor(PositionPointsPredictor):
 
         A cameo's per-90 rate is arithmetic noise with enormous
         leverage. A no-form row teaches the model that the imputed
-        median is predictive. A leg neither provider published a count
-        for has no target at all.
+        median is predictive. A leg with no published count has no target
+        at all.
 
         All three are still *scored*. A debutant has to be, and there
         the imputer fills his rates with the pooled median -- which,
@@ -234,7 +187,7 @@ class GoalsRatePredictor(PositionPointsPredictor):
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
             f"\n  AND mf.{NO_FORM_COLUMN} = 0"
-            f"\n  AND {goals_count_sql()} IS NOT NULL"
+            "\n  AND m.goals_scored IS NOT NULL"
         )
 
     @override

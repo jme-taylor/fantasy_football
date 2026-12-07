@@ -133,6 +133,11 @@ PLAYER_MATCH = Table(
             "total_points": pl.Int64,
             "yellow_cards": pl.Int64,
             "red_cards": pl.Int64,
+            "goals_scored": pl.Int64,
+            "assists": pl.Int64,
+            "saves": pl.Int64,
+            "penalties_saved": pl.Int64,
+            "goals_conceded": pl.Int64,
             "kickoff_time": pl.Datetime("us"),
         }
     ),

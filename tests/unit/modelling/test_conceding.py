@@ -174,6 +174,11 @@ def seed_league(
                     "total_points": total_points,
                     "yellow_cards": 0,
                     "red_cards": 0,
+                    "goals_scored": 0,
+                    "assists": 0,
+                    "saves": 0,
+                    "penalties_saved": 0,
+                    "goals_conceded": 0,
                     "kickoff_time": kickoff(gw),
                 }
                 for element, opponent, home in [
@@ -456,6 +461,11 @@ def test_a_defender_is_fanned_out_once_in_a_double_gameweek(
                 "total_points": 2,
                 "yellow_cards": 0,
                 "red_cards": 0,
+                "goals_scored": 0,
+                "assists": 0,
+                "saves": 0,
+                "penalties_saved": 0,
+                "goals_conceded": 0,
                 "kickoff_time": second,
             }
             for element, opponent, is_home in [

@@ -78,7 +78,6 @@ from fantasy_football.storage.coverage import (
 )
 from fantasy_football.storage.tables import (
     PLAYER_MATCH,
-    PLAYER_MATCH_FPL,
     PLAYER_MATCH_OPTA,
 )
 
@@ -101,20 +100,20 @@ PER90_STATS: tuple[str, ...] = (
     "defensive_contributions",
 )
 
-# Stats windowed the same way but sourced from ``player_match_fpl``.
-# ``goals_scored`` is here rather than in ``PER90_STATS`` for the same
-# reason the goals target is: FCI's match stats span every competition,
-# so its goals column would carry a cup goal into a league gameweek.
+# FPL scoring stats, sourced from the ``player_match`` spine for the
+# reason the cards are. ``goals_scored`` is here rather than in
+# ``PER90_STATS`` because FCI's match stats span every competition, so
+# its goals column would carry a cup goal into a league gameweek.
 FPL_PER90_STATS: tuple[str, ...] = (
     "goals_scored",
     "assists",
 )
 
 # Cards, sourced from the ``player_match`` spine rather than from either
-# provider table. FCI has never published cards and Vaastav's per-fixture
-# files stop at 2025-26, so a provider-sourced card column is null for
-# the live season -- and the spine is the one relation filled for every
-# season, from Vaastav historically and from the FPL API now.
+# provider table. FCI has never published cards and Vaastav lags the live
+# season, so a provider-sourced column goes null for recent gameweeks --
+# and the spine is the one relation filled for every season, from
+# Vaastav historically and from the FPL API now.
 MATCH_PER90_STATS: tuple[str, ...] = (
     "yellow_cards",
     "red_cards",
@@ -134,7 +133,7 @@ CREATION_PER90_STATS: tuple[str, ...] = (
 # ``PER90_STATS`` for the same reason the creation stats are.
 DISCIPLINE_PER90_STATS: tuple[str, ...] = ("fouls_committed",)
 
-# GK specific stats taken from Vaastav rather than FCI.
+# GK specific stats taken from the spine rather than FCI.
 GK_FPL_PER90_STATS: tuple[str, ...] = (
     "saves",
     "penalties_saved",
@@ -176,13 +175,15 @@ OPTA_RATE_STATS: tuple[str, ...] = (
     *CREATION_PER90_STATS,
     *DISCIPLINE_PER90_STATS,
 )
-FPL_RATE_STATS: tuple[str, ...] = (*FPL_PER90_STATS, *GK_FPL_PER90_STATS)
-MATCH_RATE_STATS: tuple[str, ...] = MATCH_PER90_STATS
+MATCH_RATE_STATS: tuple[str, ...] = (
+    *FPL_PER90_STATS,
+    *GK_FPL_PER90_STATS,
+    *MATCH_PER90_STATS,
+)
 
 #: Every rated stat, in the order the view emits them.
 RATE_STATS: tuple[str, ...] = (
     *OPTA_RATE_STATS,
-    *FPL_RATE_STATS,
     *MATCH_RATE_STATS,
 )
 
@@ -321,7 +322,6 @@ _INCLUSIVE_VIEW_NAME = "player_match_form_inclusive"
 
 _VALIDATION_SOURCES = {
     "opta": PLAYER_MATCH_OPTA,
-    "fpl": PLAYER_MATCH_FPL,
     "player_match": PLAYER_MATCH,
 }
 
@@ -346,10 +346,10 @@ def validate_stats(
         Candidate column names.
     source : str, optional
         ``"opta"`` to check against ``player_match_opta`` (the default),
-        ``"fpl"`` for ``player_match_fpl``, ``"player_match"`` for the
-        spine. The tables publish different stats -- only FCI has xG,
-        only the spine carries cards for every season -- so a name valid
-        for one is usually a mistake for the other.
+        ``"player_match"`` for the spine. The tables publish different
+        stats -- only FCI has xG, only the spine carries cards for every
+        season -- so a name valid for one is usually a mistake for the
+        other.
 
     Raises
     ------
@@ -561,7 +561,6 @@ def form_sql(
         ``opta_match``.
     """
     validate_stats(OPTA_RATE_STATS)
-    validate_stats(FPL_RATE_STATS, source="fpl")
     validate_stats(MATCH_RATE_STATS, source="player_match")
     validate_stats(CUMULATIVE_STATS, source="player_match")
     for variant in DEFCON_VARIANTS:
@@ -608,7 +607,6 @@ def form_sql(
     )
     stat_columns = ",\n            ".join(
         [f"o.{stat}" for stat in OPTA_RATE_STATS]
-        + [f"f.{stat}" for stat in FPL_RATE_STATS]
         + [
             f"m.{stat}"
             for stat in dict.fromkeys((*MATCH_RATE_STATS, *CUMULATIVE_STATS))
@@ -644,14 +642,6 @@ appearances AS (
         AND o.gw       = m.gw
         AND o.element  = m.element
         AND o.opponent = m.opponent
-    -- opponent_team is the same FPL team id as player_match.opponent, so
-    -- this needs no bridge. It does need to be in the join: without it
-    -- both legs of a double gameweek match both rows.
-    LEFT JOIN player_match_fpl AS f
-        ON  f.season        = m.season
-        AND f.gw            = m.gw
-        AND f.element       = m.element
-        AND f.opponent_team = m.opponent
     -- The club he turned out for that week, not the club the FCI
     -- snapshot ends the season with. Opposition is in the join for the
     -- same reason it is in points.py's: without it a double gameweek

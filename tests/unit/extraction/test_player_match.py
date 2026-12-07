@@ -43,6 +43,11 @@ def test_load_current_season_player_match_concatenates_and_upserts(
                 "total_points": [4],
                 "yellow_cards": [1],
                 "red_cards": [0],
+                "goals_scored": [0],
+                "assists": [0],
+                "saves": [0],
+                "penalties_saved": [0],
+                "goals_conceded": [0],
                 "kickoff_time": [datetime(2025, 8, 9, 15, 0)],
             }
         )

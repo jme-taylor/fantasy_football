@@ -33,6 +33,11 @@ PLAYER_MATCH_HISTORY_COLUMNS: list[str] = [
     "total_points",
     "yellow_cards",
     "red_cards",
+    "goals_scored",
+    "assists",
+    "saves",
+    "penalties_saved",
+    "goals_conceded",
     "kickoff_time",
 ]
 
@@ -478,7 +483,8 @@ class FplAPI:
         -------
         pl.DataFrame
             Columns ``element, gw, opponent, is_home, minutes, total_points,
-            yellow_cards, red_cards, kickoff_time``; empty (with that schema)
+            yellow_cards, red_cards, goals_scored, assists, saves,
+            penalties_saved, goals_conceded, kickoff_time``; empty (with that schema)
             when the player has no fixtures.
         """
         url = f"{self.BASE_URL}element-summary/{element_id}/"
@@ -491,6 +497,11 @@ class FplAPI:
                     pl.Int64,
                     pl.Int64,
                     pl.Boolean,
+                    pl.Int64,
+                    pl.Int64,
+                    pl.Int64,
+                    pl.Int64,
+                    pl.Int64,
                     pl.Int64,
                     pl.Int64,
                     pl.Int64,
@@ -510,6 +521,11 @@ class FplAPI:
             pl.col("total_points").cast(pl.Int64),
             pl.col("yellow_cards").cast(pl.Int64),
             pl.col("red_cards").cast(pl.Int64),
+            pl.col("goals_scored").cast(pl.Int64),
+            pl.col("assists").cast(pl.Int64),
+            pl.col("saves").cast(pl.Int64),
+            pl.col("penalties_saved").cast(pl.Int64),
+            pl.col("goals_conceded").cast(pl.Int64),
             # strict=False so a blank or malformed timestamp becomes a
             # null rather than aborting the whole load.
             pl.col("kickoff_time")
