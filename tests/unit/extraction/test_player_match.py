@@ -48,6 +48,10 @@ def test_load_current_season_player_match_concatenates_and_upserts(
                 "saves": [0],
                 "penalties_saved": [0],
                 "goals_conceded": [0],
+                "tackles": [0],
+                "clearances_blocks_interceptions": [0],
+                "recoveries": [0],
+                "defensive_contribution": [0],
                 "kickoff_time": [datetime(2025, 8, 9, 15, 0)],
             }
         )

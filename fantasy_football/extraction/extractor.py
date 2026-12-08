@@ -93,6 +93,16 @@ def _collapse_double_gameweeks(frame: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+# FPL's defensive counters. Vaastav carries them only from 2025-26, so
+# older files reach ``player_match`` with these as nulls.
+_FPL_DEFENSIVE_COLUMNS: tuple[str, ...] = (
+    "tackles",
+    "clearances_blocks_interceptions",
+    "recoveries",
+    "defensive_contribution",
+)
+
+
 def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
     """Select per-fixture player-match rows from Vaastav data without collapsing.
 
@@ -113,7 +123,9 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
         Per-fixture rows carrying ``season, gw, element, opponent_team,
         was_home, minutes, total_points, yellow_cards, red_cards,
         goals_scored, assists, saves, penalties_saved, goals_conceded,
-        kickoff_time``.
+        kickoff_time``, and optionally FPL's defensive counters
+        (``_FPL_DEFENSIVE_COLUMNS``), which Vaastav publishes only from
+        2025-26.
 
     Returns
     -------
@@ -121,8 +133,16 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
         One row per fixture with columns ``season, gw, element, opponent,
         is_home, minutes, total_points, yellow_cards, red_cards,
         goals_scored, assists, saves, penalties_saved, goals_conceded,
-        kickoff_time``.
+        tackles, clearances_blocks_interceptions, recoveries,
+        defensive_contribution, kickoff_time``. A defensive counter the
+        source does not carry is a typed null -- not published, not zero.
     """
+    defensive = [
+        pl.col(column).cast(pl.Int64)
+        if column in frame.columns
+        else pl.lit(None, dtype=pl.Int64).alias(column)
+        for column in _FPL_DEFENSIVE_COLUMNS
+    ]
     selected = frame.select(
         pl.col("season"),
         pl.col("gw"),
@@ -138,6 +158,7 @@ def _build_player_match(frame: pl.DataFrame) -> pl.DataFrame:
         pl.col("saves"),
         pl.col("penalties_saved"),
         pl.col("goals_conceded"),
+        *defensive,
         # strict=False: Vaastav emits blank kickoff_time for a handful of
         # rows, and one bad value in a ~150k-row CSV would otherwise abort
         # the whole historic load. A bad value becomes a null instead.

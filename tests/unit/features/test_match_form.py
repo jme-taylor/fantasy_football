@@ -39,6 +39,7 @@ def _build(
     goals_prevented: list[float | None] | None = None,
     saves: list[int | None] | None = None,
     recoveries: list[int | None] | None = None,
+    spine: dict[str, list[int | None]] | None = None,
 ) -> duckdb.DuckDBPyConnection:
     """Return a connection holding one player's run of matches.
 
@@ -46,7 +47,8 @@ def _build(
     and away against Arsenal and Spurs so each leg has a distinct
     opponent. Cards go to ``player_match``, the spine that carries them
     for every season; passing ``None`` leaves them unfiled, which is what
-    a season no source covers looks like.
+    a season no source covers looks like. ``spine`` adds further
+    ``player_match`` columns, such as FPL's defensive counters.
     """
     connection = get_connection(tmp_path / "test.duckdb")
     count = len(minutes)
@@ -91,6 +93,7 @@ def _build(
                 else {}
             ),
             **({"saves": saves} if saves is not None else {}),
+            **(spine or {}),
         },
     )
     _append(
@@ -923,6 +926,56 @@ def test_cbirt_is_null_when_no_counter_was_published(tmp_path: Path) -> None:
         second = frame.filter(pl.col("gw") == 2)
 
         assert second["cbirt_per90_rolling_5"].item() is None
+    finally:
+        conn.close()
+
+
+def test_tackle_rate_prefers_fpls_count_over_fcis(tmp_path: Path) -> None:
+    """FPL's tackles win where both providers published one."""
+    conn = _build(
+        tmp_path,
+        minutes=[90, 90],
+        tackles=[1, 1],
+        xg=[0.0, 0.0],
+        spine={"tackles": [3, 3]},
+    )
+    try:
+        frame = match_form.load_match_form(conn)
+        second = frame.filter(pl.col("gw") == 2)
+
+        assert second["tackles_per90_rolling_5"].item() == pytest.approx(3.0)
+    finally:
+        conn.close()
+
+
+def test_defcon_counts_come_from_fpl_when_fci_drops_tackles(
+    tmp_path: Path,
+) -> None:
+    """FCI's null tackles do not undercount CBIT when FPL has the parts.
+
+    The 2026-27 shape: FCI files recoveries but no tackles, so its sum
+    would count every tackle as zero. FPL's counters are used whole --
+    its recoveries too, not FCI's.
+    """
+    conn = _build(
+        tmp_path,
+        minutes=[90, 90],
+        tackles=[None, None],
+        xg=[0.0, 0.0],
+        recoveries=[6, 6],
+        spine={
+            "tackles": [3, 3],
+            "clearances_blocks_interceptions": [5, 5],
+            "recoveries": [2, 2],
+        },
+    )
+    try:
+        frame = match_form.load_match_form(conn)
+        second = frame.filter(pl.col("gw") == 2)
+
+        assert second["cbit_per90_rolling_5"].item() == pytest.approx(8.0)
+        assert second["cbirt_per90_rolling_5"].item() == pytest.approx(10.0)
+        assert second["tackles_per90_rolling_5"].item() == pytest.approx(3.0)
     finally:
         conn.close()
 

@@ -462,6 +462,10 @@ def test_coerce_player_match_selects_and_pins_dtypes() -> None:
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2024, 8, 10, 15, 0),
                 "extra": "ignored",
             }
@@ -496,6 +500,10 @@ def test_player_match_pk_disambiguates_double_gameweek(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2024, 8, 10, 15, 0),
             },
             {
@@ -513,6 +521,10 @@ def test_player_match_pk_disambiguates_double_gameweek(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2024, 8, 14, 19, 0),
             },
         ]
@@ -546,6 +558,10 @@ def test_write_immutable_player_match_is_noop_when_present(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2023, 8, 11, 19, 0),
             }
         ]
@@ -581,6 +597,10 @@ def test_load_player_match_round_trips_ordered(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2024, 8, 17, 15, 0),
             },
             {
@@ -598,6 +618,10 @@ def test_load_player_match_round_trips_ordered(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "tackles": 0,
+                "clearances_blocks_interceptions": 0,
+                "recoveries": 0,
+                "defensive_contribution": 0,
                 "kickoff_time": datetime(2024, 8, 10, 15, 0),
             },
         ]

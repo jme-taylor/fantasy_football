@@ -95,6 +95,7 @@ def _seed_one_match(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "defensive_contribution": fpl_defcon,
                 "kickoff_time": GW1_KICKOFF,
             }
         ],
@@ -145,7 +146,6 @@ def _seed_one_match(
                 "fixture": 1,
                 "opponent_team": TEAM_IDS[ARSENAL],
                 "minutes": minutes,
-                "defensive_contribution": fpl_defcon,
             }
         ],
     )

@@ -490,6 +490,10 @@ def test_build_player_match_keeps_both_fixtures_of_a_dgw() -> None:
         "saves",
         "penalties_saved",
         "goals_conceded",
+        "tackles",
+        "clearances_blocks_interceptions",
+        "recoveries",
+        "defensive_contribution",
         "kickoff_time",
     ]
     assert result.height == 2
@@ -523,6 +527,63 @@ def test_build_player_match_carries_kickoff_time() -> None:
 
     assert "kickoff_time" in result.columns
     assert result["kickoff_time"][0] == datetime(2023, 8, 11, 19, 0)
+
+
+def _vaastav_row(**extra: object) -> dict[str, object]:
+    """Return one Vaastav per-fixture row, plus any extra columns."""
+    return {
+        "season": "2025-26",
+        "gw": 1,
+        "element": 7,
+        "opponent_team": 3,
+        "was_home": True,
+        "minutes": 90,
+        "total_points": 8,
+        "yellow_cards": 0,
+        "red_cards": 0,
+        "goals_scored": 0,
+        "assists": 0,
+        "saves": 0,
+        "penalties_saved": 0,
+        "goals_conceded": 0,
+        "kickoff_time": "2025-08-16T14:00:00Z",
+        **extra,
+    }
+
+
+def test_build_player_match_carries_fpls_defensive_counters() -> None:
+    """A season Vaastav publishes them for keeps them on the spine."""
+    frame = pl.DataFrame(
+        [
+            _vaastav_row(
+                tackles=3,
+                clearances_blocks_interceptions=7,
+                recoveries=4,
+                defensive_contribution=10,
+            )
+        ]
+    )
+
+    result = _build_player_match(frame)
+
+    assert result["tackles"].item() == 3
+    assert result["clearances_blocks_interceptions"].item() == 7
+    assert result["recoveries"].item() == 4
+    assert result["defensive_contribution"].item() == 10
+
+
+def test_build_player_match_leaves_unpublished_counters_null() -> None:
+    """Before 2025-26 the counters are absent, which is null, not zero."""
+    result = _build_player_match(pl.DataFrame([_vaastav_row()]))
+
+    for column in (
+        "tackles",
+        "clearances_blocks_interceptions",
+        "recoveries",
+        "defensive_contribution",
+    ):
+        assert result[column].dtype == pl.Int64
+        assert result[column].item() is None
 
 
 def test_build_player_match_tolerates_blank_kickoff_time() -> None:

@@ -156,6 +156,24 @@ DEFCON_MID_FWD_COMPONENT_STATS: tuple[str, ...] = (
     "recoveries",
 )
 
+# The same two counts as FPL publishes them on the ``player_match``
+# spine. ``clearances_blocks_interceptions`` is one FPL counter where FCI
+# has three. Null before 2025-26, when FPL first published them.
+FPL_DEFCON_COMPONENT_STATS: tuple[str, ...] = (
+    "tackles",
+    "clearances_blocks_interceptions",
+)
+FPL_DEFCON_MID_FWD_COMPONENT_STATS: tuple[str, ...] = (
+    *FPL_DEFCON_COMPONENT_STATS,
+    "recoveries",
+)
+
+# ``PER90_STATS`` entries read from the spine first and FCI only where
+# the spine has none. FCI stopped filling ``tackles`` in 2026-27, and
+# FPL's count is the one the defcon rule is paid on anyway; 2024-25,
+# before FPL published it, still comes from FCI.
+FPL_FIRST_STATS: tuple[str, ...] = ("tackles",)
+
 # Stats also accumulated across the season to date. Cards are the case
 # that needs it: a per-90 rate says how freely a player is booked, but
 # suspensions are triggered by a running count, and that count resets
@@ -203,6 +221,8 @@ class DefconVariant:
     count: str
     #: The ``player_match_opta`` counters summed into the count.
     stats: tuple[str, ...]
+    #: The ``player_match`` counters FPL's own count is the sum of.
+    fpl_stats: tuple[str, ...]
     #: What the count must reach to be paid.
     threshold: int
     #: How the threshold is spelled in the hit-rate column name.
@@ -235,6 +255,7 @@ class DefconVariant:
 CBIT_VARIANT = DefconVariant(
     count="cbit",
     stats=DEFCON_COMPONENT_STATS,
+    fpl_stats=FPL_DEFCON_COMPONENT_STATS,
     threshold=DEFCON_THRESHOLD_BY_POSITION["DEF"],
     threshold_label="ten_plus",
 )
@@ -242,6 +263,7 @@ CBIT_VARIANT = DefconVariant(
 CBIRT_VARIANT = DefconVariant(
     count="cbirt",
     stats=DEFCON_MID_FWD_COMPONENT_STATS,
+    fpl_stats=FPL_DEFCON_MID_FWD_COMPONENT_STATS,
     threshold=DEFCON_THRESHOLD_BY_POSITION["MID"],
     threshold_label="twelve_plus",
 )
@@ -527,6 +549,34 @@ def opta_count_sql(stats: tuple[str, ...], alias: str) -> str:
     return f"CASE WHEN {absent} THEN NULL ELSE {totalled} END"
 
 
+def defcon_count_sql(variant: DefconVariant, fpl: str, opta: str) -> str:
+    """Return a variant's count, from FPL's counters before FCI's.
+
+    FPL's counters are summed strictly, so the count falls through to
+    FCI whenever FPL published any of them as null -- they are filled for
+    a whole season or not at all, so in practice that means "before
+    2025-26". FCI's sum is the 2024-25 source, and never the 2026-27 one:
+    FCI stopped filling ``tackles`` that season, and its sum would count
+    every tackle as zero.
+
+    Parameters
+    ----------
+    variant : DefconVariant
+        Which count to build.
+    fpl : str
+        Alias of the ``player_match`` relation.
+    opta : str
+        Alias of the ``opta_match`` relation.
+
+    Returns
+    -------
+    str
+        A scalar expression, unaliased.
+    """
+    fpl_sum = " + ".join(f"{fpl}.{stat}" for stat in variant.fpl_stats)
+    return f"coalesce({fpl_sum}, {opta_count_sql(variant.stats, opta)})"
+
+
 def _defcon_windowed_sql(variant: DefconVariant, rolling_window: int) -> str:
     """Return one variant's three windowed columns, as SELECT items."""
     rate, hit_rate, spread = variant.form_columns(rolling_window)
@@ -565,8 +615,10 @@ def form_sql(
     validate_stats(CUMULATIVE_STATS, source="player_match")
     for variant in DEFCON_VARIANTS:
         validate_stats(variant.stats)
+        validate_stats(variant.fpl_stats, source="player_match")
+    validate_stats(FPL_FIRST_STATS, source="player_match")
     defcon_counts = ",\n        ".join(
-        f'{opta_count_sql(variant.stats, "o")} AS {variant.count}'
+        f'{defcon_count_sql(variant, "m", "o")} AS {variant.count}'
         for variant in DEFCON_VARIANTS
     )
     validate_stats(PENALTY_COMPONENT_STATS)
@@ -606,7 +658,12 @@ def form_sql(
         for stat in CUMULATIVE_STATS
     )
     stat_columns = ",\n            ".join(
-        [f"o.{stat}" for stat in OPTA_RATE_STATS]
+        [
+            f"coalesce(m.{stat}, o.{stat}) AS {stat}"
+            if stat in FPL_FIRST_STATS
+            else f"o.{stat}"
+            for stat in OPTA_RATE_STATS
+        ]
         + [
             f"m.{stat}"
             for stat in dict.fromkeys((*MATCH_RATE_STATS, *CUMULATIVE_STATS))
