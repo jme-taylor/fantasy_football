@@ -765,6 +765,10 @@ class TestFplAPI:
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "tackles": 3,
+                    "clearances_blocks_interceptions": 7,
+                    "recoveries": 4,
+                    "defensive_contribution": 10,
                     "kickoff_time": "2023-08-11T19:00:00Z",
                 },
                 {
@@ -781,6 +785,10 @@ class TestFplAPI:
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "tackles": 0,
+                    "clearances_blocks_interceptions": 0,
+                    "recoveries": 0,
+                    "defensive_contribution": 0,
                     "kickoff_time": "2023-08-15T19:00:00Z",
                 },
             ]
@@ -805,6 +813,10 @@ class TestFplAPI:
             "saves",
             "penalties_saved",
             "goals_conceded",
+            "tackles",
+            "clearances_blocks_interceptions",
+            "recoveries",
+            "defensive_contribution",
             "kickoff_time",
         ]
         assert result.height == 2
@@ -814,11 +826,22 @@ class TestFplAPI:
         # files stop at 2025-26 and FCI has never published them.
         assert result["yellow_cards"].to_list() == [1, 0]
         assert result["red_cards"].to_list() == [0, 0]
+        # FPL's defensive counters, with no Vaastav lag and no reliance
+        # on FCI, which stopped filling tackles in 2026-27.
+        first = result.filter(pl.col("opponent") == 12)
+        assert first["tackles"].item() == 3
+        assert first["clearances_blocks_interceptions"].item() == 7
+        assert first["recoveries"].item() == 4
+        assert first["defensive_contribution"].item() == 10
         assert result.dtypes == [
             pl.Int64,
             pl.Int64,
             pl.Int64,
             pl.Boolean,
+            pl.Int64,
+            pl.Int64,
+            pl.Int64,
+            pl.Int64,
             pl.Int64,
             pl.Int64,
             pl.Int64,
@@ -853,6 +876,10 @@ class TestFplAPI:
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "tackles": 0,
+                    "clearances_blocks_interceptions": 0,
+                    "recoveries": 0,
+                    "defensive_contribution": 0,
                     "kickoff_time": "",
                 },
                 {
@@ -869,6 +896,10 @@ class TestFplAPI:
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "tackles": 0,
+                    "clearances_blocks_interceptions": 0,
+                    "recoveries": 0,
+                    "defensive_contribution": 0,
                     "kickoff_time": None,
                 },
                 {
@@ -885,6 +916,10 @@ class TestFplAPI:
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "tackles": 0,
+                    "clearances_blocks_interceptions": 0,
+                    "recoveries": 0,
+                    "defensive_contribution": 0,
                     "kickoff_time": "2023-08-25T19:00:00Z",
                 },
             ]
@@ -929,6 +964,10 @@ class TestFplAPI:
             "saves",
             "penalties_saved",
             "goals_conceded",
+            "tackles",
+            "clearances_blocks_interceptions",
+            "recoveries",
+            "defensive_contribution",
             "kickoff_time",
         ]
         assert result.dtypes == [
@@ -936,6 +975,10 @@ class TestFplAPI:
             pl.Int64,
             pl.Int64,
             pl.Boolean,
+            pl.Int64,
+            pl.Int64,
+            pl.Int64,
+            pl.Int64,
             pl.Int64,
             pl.Int64,
             pl.Int64,

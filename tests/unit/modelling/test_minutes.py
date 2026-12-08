@@ -700,24 +700,26 @@ def _seed_minutes_tables(connection: duckdb.DuckDBPyConnection) -> None:
     )
     PLAYER_MATCH.append(
         connection,
-        pl.DataFrame(
-            {
-                "season": [SEEDED_SEASON] * 4,
-                "gw": [1, 1, 2, 2],
-                "element": [5, 6, 5, 6],
-                "opponent": [12, 12, 13, 13],
-                "is_home": [True, True, False, False],
-                "minutes": [90, 0, 75, 20],
-                "total_points": [6, 0, 5, 1],
-                "yellow_cards": [0, 0, 1, 0],
-                "red_cards": [0, 0, 0, 0],
-                "goals_scored": [0, 0, 0, 0],
-                "assists": [0, 0, 0, 0],
-                "saves": [0, 0, 0, 0],
-                "penalties_saved": [0, 0, 0, 0],
-                "goals_conceded": [0, 0, 0, 0],
-                "kickoff_time": [kickoffs[0]] * 2 + [kickoffs[1]] * 2,
-            }
+        PLAYER_MATCH.conform(
+            pl.DataFrame(
+                {
+                    "season": [SEEDED_SEASON] * 4,
+                    "gw": [1, 1, 2, 2],
+                    "element": [5, 6, 5, 6],
+                    "opponent": [12, 12, 13, 13],
+                    "is_home": [True, True, False, False],
+                    "minutes": [90, 0, 75, 20],
+                    "total_points": [6, 0, 5, 1],
+                    "yellow_cards": [0, 0, 1, 0],
+                    "red_cards": [0, 0, 0, 0],
+                    "goals_scored": [0, 0, 0, 0],
+                    "assists": [0, 0, 0, 0],
+                    "saves": [0, 0, 0, 0],
+                    "penalties_saved": [0, 0, 0, 0],
+                    "goals_conceded": [0, 0, 0, 0],
+                    "kickoff_time": [kickoffs[0]] * 2 + [kickoffs[1]] * 2,
+                }
+            )
         ),
     )
     PLAYER_AVAILABILITY.append(

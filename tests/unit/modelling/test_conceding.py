@@ -179,6 +179,7 @@ def seed_league(
                     "saves": 0,
                     "penalties_saved": 0,
                     "goals_conceded": 0,
+                    "defensive_contribution": 6,
                     "kickoff_time": kickoff(gw),
                 }
                 for element, opponent, home in [
@@ -240,7 +241,6 @@ def seed_league(
                     "assists": 0,
                     "clean_sheets": clean_sheets,
                     "goals_conceded": player_conceded,
-                    "defensive_contribution": 6,
                 }
                 for element, opponent in [
                     (1, TEAM_IDS[opposition]),

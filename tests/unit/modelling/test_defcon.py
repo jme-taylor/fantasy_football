@@ -100,6 +100,7 @@ def _seed_one_match(
                 "saves": 0,
                 "penalties_saved": 0,
                 "goals_conceded": 0,
+                "defensive_contribution": fpl_defcon,
                 "kickoff_time": GW1_KICKOFF,
             }
         ],
@@ -151,7 +152,6 @@ def _seed_one_match(
                 "fixture": 1,
                 "opponent_team": TEAM_IDS[ARSENAL],
                 "minutes": minutes,
-                "defensive_contribution": fpl_defcon,
                 # Published nils, not absent counts. The residual
                 # excludes legs with no published goal, assist or clean
                 # sheet, since those points are still inside its target.
@@ -189,6 +189,27 @@ def test_target_prefers_fpls_own_published_count(connection) -> None:
 
     assert frame["cbit_per_90"].item() == pytest.approx(12.0)
     assert frame["cbit_count"].item() == 12
+
+
+def test_target_ignores_fcis_sum_when_it_is_missing_tackles(
+    connection,
+) -> None:
+    """FCI's sum without tackles undercounts, so FPL's count is used.
+
+    The 2026-27 shape: FCI files clearances, blocks and interceptions but
+    no tackles. FPL's count on the spine must win, or the head trains on
+    a target that counts every tackle as zero.
+    """
+    _seed_one_match(
+        connection,
+        opta_counters={"clearances": 3, "blocks": 1, "interceptions": 2},
+        fpl_defcon=11,
+    )
+    predictor = _predictor(DefconRatePredictor, DEFCON_SPEC, connection)
+
+    frame = predictor.build_training_data()
+
+    assert frame["cbit_count"].item() == 11
 
 
 def test_target_falls_back_to_the_opta_reconstruction(connection) -> None:

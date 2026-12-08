@@ -128,11 +128,13 @@ frames; downstream code reads frames back. The tables are:
 * **`team_fixture`** — one row per `(season, gw, team, opposition)` with
   home/away and kickoff time.
 * **`player_match`** — one row per `(season, gw, element, opponent)`
-  (minutes, points, cards, goals, assists, saves, penalties saved and goals
-  conceded), **not** collapsed across double gameweeks. Filled from Vaastav
-  historically and the FPL API for the live season, so it is the source for
-  any FPL stat that must not lag. The training substrate for the
-  minutes-played model and the goals, assists and saves targets.
+  (minutes, points, cards, goals, assists, saves, penalties saved, goals
+  conceded, and FPL's defensive counters -- tackles, CBI, recoveries and
+  defensive contribution, null before 2025-26), **not** collapsed across
+  double gameweeks. Filled from Vaastav historically and the FPL API for the
+  live season, so it is the source for any FPL stat that must not lag. The
+  training substrate for the minutes-played model and the goals, assists,
+  saves and defcon targets.
 * **`player_match_fpl`** — Vaastav's full per-fixture stat set, one row per
   `(season, gw, element, fixture)`, keeping every column the source
   publishes rather than the subset `player_match` narrows to. Vaastav lags

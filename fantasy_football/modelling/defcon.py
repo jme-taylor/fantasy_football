@@ -63,8 +63,11 @@ def _opta_cbit(alias: str = "oc") -> str:
 # gap is the two providers counting a tackle differently rather than a
 # join or competition-filter fault. Preferring FPL where it exists keeps
 # the target exact for the season the rule actually ran in, and confines
-# the provider noise to 2024-25.
-CBIT_COUNT_SQL = f"coalesce(pmf.defensive_contribution, {_opta_cbit()})"
+# the provider noise to 2024-25. Read off the ``player_match`` spine, so
+# the live season has FPL's count for every gameweek rather than only
+# those Vaastav has caught up to -- the fallback is not safe there, as
+# FCI stopped filling ``tackles`` in 2026-27.
+CBIT_COUNT_SQL = f"coalesce(m.defensive_contribution, {_opta_cbit()})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,18 +96,13 @@ class DefconMetrics:
         return asdict(self)
 
 
-# Both CBIT sources, joined at match grain.
+# FCI's counters at match grain. FPL's count is on the spine itself.
 DEFCON_JOINS = """
 LEFT JOIN opta_match AS oc
     ON  oc.season   = m.season
     AND oc.gw       = m.gw
     AND oc.element  = m.element
-    AND oc.opponent = m.opponent
-LEFT JOIN player_match_fpl AS pmf
-    ON  pmf.season        = m.season
-    AND pmf.gw            = m.gw
-    AND pmf.element       = m.element
-    AND pmf.opponent_team = m.opponent"""
+    AND oc.opponent = m.opponent"""
 
 
 class DefconRatePredictor(PositionPointsPredictor):
@@ -165,7 +163,7 @@ class DefconRatePredictor(PositionPointsPredictor):
     @property
     @override
     def extra_joins(self) -> str:
-        """Join both CBIT sources at match grain."""
+        """Join FCI's counters at match grain."""
         return DEFCON_JOINS
 
     @property
@@ -246,7 +244,7 @@ CBIRT_POSITIONS: tuple[str, ...] = ("MID", "FWD")
 # from the five counters last. See the module docstring for why all
 # three are needed.
 CBIRT_COUNT_SQL = (
-    "coalesce(pmf.defensive_contribution, oc.defensive_contributions, "
+    "coalesce(m.defensive_contribution, oc.defensive_contributions, "
     f'{opta_count_sql(DEFCON_MID_FWD_COMPONENT_STATS, "oc")})'
 )
 

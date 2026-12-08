@@ -138,6 +138,12 @@ PLAYER_MATCH = Table(
             "saves": pl.Int64,
             "penalties_saved": pl.Int64,
             "goals_conceded": pl.Int64,
+            # FPL's defensive counters. Null before 2025-26, when FPL
+            # first published them.
+            "tackles": pl.Int64,
+            "clearances_blocks_interceptions": pl.Int64,
+            "recoveries": pl.Int64,
+            "defensive_contribution": pl.Int64,
             "kickoff_time": pl.Datetime("us"),
         }
     ),

@@ -3,8 +3,9 @@
 The two match-level tables span sources whose columns changed repeatedly.
 Vaastav published a detailed stat set from 2016-17 to 2018-19, dropped it
 for three seasons, then added the ``expected_*`` family in 2022-23 and
-``defensive_contribution`` in 2025-26. FCI added nine columns in 2025-26
-and ``corners`` in 2026-27.
+``defensive_contribution`` in 2025-26. FCI added nine columns in 2025-26,
+then in 2026-27 stopped filling seven it had published before, and
+declared ``corners`` without ever filling it.
 
 A stored null therefore means one of two very different things: the stat
 was published and the value was zero, or the stat did not exist that
@@ -207,10 +208,22 @@ _FCI_ALWAYS: tuple[str, ...] = (
     "xgot_faced",
 )
 
+# FCI published these up to 2025-26, then left them null in every
+# 2026-27 gameweek file (measured on rows with minutes played; #58).
+_FCI_TO_2025_26: tuple[str, ...] = ("2024-25", "2025-26")
+
 FCI_COLUMN_SEASONS: dict[str, tuple[str, ...]] = {
     **{column: FCI_SEASONS for column in _FCI_ALWAYS},
     **{column: _FCI_FROM_2025_26 for column in _FCI_ADDED_2025_26},
-    "corners": ("2026-27",),
+    "big_chances_missed": _FCI_TO_2025_26,
+    "offsides": _FCI_TO_2025_26,
+    "successful_dribbles": _FCI_TO_2025_26,
+    "successful_dribbles_percent": _FCI_TO_2025_26,
+    "tackles": _FCI_TO_2025_26,
+    "tackles_won_percent": _FCI_TO_2025_26,
+    "defensive_contributions": ("2025-26",),
+    # Declared in 2026-27 but null in every season.
+    "corners": (),
 }
 
 # Columns FCI declares but leaves entirely null upstream. They are stored
@@ -218,6 +231,7 @@ FCI_COLUMN_SEASONS: dict[str, tuple[str, ...]] = {
 # should model on them today.
 FCI_EMPTY_COLUMNS: frozenset[str] = frozenset(
     {
+        "corners",
         "distance_covered",
         "number_of_sprints",
         "running_distance",
