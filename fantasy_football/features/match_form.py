@@ -169,10 +169,16 @@ FPL_DEFCON_MID_FWD_COMPONENT_STATS: tuple[str, ...] = (
 )
 
 # ``PER90_STATS`` entries read from the spine first and FCI only where
-# the spine has none. FCI stopped filling ``tackles`` in 2026-27, and
-# FPL's count is the one the defcon rule is paid on anyway; 2024-25,
-# before FPL published it, still comes from FCI.
-FPL_FIRST_STATS: tuple[str, ...] = ("tackles",)
+# the spine has none, keyed FCI name to ``player_match`` name. FCI
+# stopped filling both in 2026-27, and FPL's counts are the ones the
+# defcon rule is paid on anyway. FCI's ``defensive_contributions`` is
+# FPL's position-based count under another name: on 2025-26 it matches
+# FPL's on every midfield and forward leg. Before 2025-26 the spine has
+# none, so 2024-25 still comes from FCI.
+FPL_FIRST_STATS: dict[str, str] = {
+    "tackles": "tackles",
+    "defensive_contributions": "defensive_contribution",
+}
 
 # Stats also accumulated across the season to date. Cards are the case
 # that needs it: a per-90 rate says how freely a player is booked, but
@@ -616,7 +622,7 @@ def form_sql(
     for variant in DEFCON_VARIANTS:
         validate_stats(variant.stats)
         validate_stats(variant.fpl_stats, source="player_match")
-    validate_stats(FPL_FIRST_STATS, source="player_match")
+    validate_stats(list(FPL_FIRST_STATS.values()), source="player_match")
     defcon_counts = ",\n        ".join(
         f'{defcon_count_sql(variant, "m", "o")} AS {variant.count}'
         for variant in DEFCON_VARIANTS
@@ -659,7 +665,7 @@ def form_sql(
     )
     stat_columns = ",\n            ".join(
         [
-            f"coalesce(m.{stat}, o.{stat}) AS {stat}"
+            f"coalesce(m.{FPL_FIRST_STATS[stat]}, o.{stat}) AS {stat}"
             if stat in FPL_FIRST_STATS
             else f"o.{stat}"
             for stat in OPTA_RATE_STATS

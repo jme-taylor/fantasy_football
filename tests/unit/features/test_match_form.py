@@ -948,6 +948,28 @@ def test_tackle_rate_prefers_fpls_count_over_fcis(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_defensive_contribution_rate_reads_fpls_count_when_fci_has_none(
+    tmp_path: Path,
+) -> None:
+    """The 2026-27 shape: FCI files no count, FPL's spine does."""
+    conn = _build(
+        tmp_path,
+        minutes=[90, 90],
+        tackles=[1, 1],
+        xg=[0.0, 0.0],
+        spine={"defensive_contribution": [11, 11]},
+    )
+    try:
+        frame = match_form.load_match_form(conn)
+        second = frame.filter(pl.col("gw") == 2)
+
+        assert second[
+            "defensive_contributions_per90_rolling_5"
+        ].item() == pytest.approx(11.0)
+    finally:
+        conn.close()
+
+
 def test_defcon_counts_come_from_fpl_when_fci_drops_tackles(
     tmp_path: Path,
 ) -> None:
