@@ -1,4 +1,5 @@
 import logging
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
@@ -45,6 +46,26 @@ FEATURES_COLUMN = "features"
 #: mark are still tested on, which is how rows the model serves but
 #: never learns from -- a debut with no form, a cameo -- get evaluated.
 FIT_COLUMN = "_fit_row"
+
+
+def loggable(metrics: dict[str, float]) -> dict[str, float]:
+    """Drop metrics MLflow cannot store, warning about each one.
+
+    A metric can be legitimately undefined -- a top-decile ratio over a
+    slice where nobody in the decile scored -- and comes back as nan.
+    MLflow accepts it once, then fails on a unique constraint when
+    ``log_model`` re-logs the run's metrics, because its duplicate check
+    compares values and nan equals nothing. That kills the run after
+    training but before the model is registered.
+    """
+    dropped = sorted(
+        key for key, value in metrics.items() if not math.isfinite(value)
+    )
+    if dropped:
+        logger.warning("Not logging undefined metrics to MLflow: %s", dropped)
+    return {
+        key: value for key, value in metrics.items() if math.isfinite(value)
+    }
 
 
 def fit_side(fold: Fold) -> Fold:
@@ -425,11 +446,14 @@ class Predictor(ABC):
             final_model = self.train_final(self._model_dataframe)
             mlflow.log_params(self.params)
             for step, result in enumerate(per_fold):
-                for key, value in result.metrics.as_dict().items():
-                    mlflow.log_metric(
-                        metric_name(prefix, key), value, step=step
-                    )
-            mlflow.log_metrics(agg)
+                for key, value in loggable(
+                    {
+                        metric_name(prefix, key): value
+                        for key, value in result.metrics.as_dict().items()
+                    }
+                ).items():
+                    mlflow.log_metric(key, value, step=step)
+            mlflow.log_metrics(loggable(agg))
             mlflow.sklearn.log_model(
                 final_model,
                 name="model",
