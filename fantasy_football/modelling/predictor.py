@@ -40,6 +40,27 @@ logger = logging.getLogger(__name__)
 #: Column holding a scored row's model inputs, as a JSON object.
 FEATURES_COLUMN = "features"
 
+#: Optional boolean column on an evaluation frame marking the rows a
+#: fold may fit on. Absent means every row is fittable. Rows without the
+#: mark are still tested on, which is how rows the model serves but
+#: never learns from -- a debut with no form, a cameo -- get evaluated.
+FIT_COLUMN = "_fit_row"
+
+
+def fit_side(fold: Fold) -> Fold:
+    """Restrict a fold's train side to its fittable rows.
+
+    Drops :data:`FIT_COLUMN` from both sides, so no model sees it. A
+    fold without the column is returned unchanged.
+    """
+    if FIT_COLUMN not in fold.train.columns:
+        return fold
+    return Fold(
+        train=fold.train.filter(pl.col(FIT_COLUMN)).drop(FIT_COLUMN),
+        test=fold.test.drop(FIT_COLUMN),
+        test_key=fold.test_key,
+    )
+
 
 def feature_json(frame: pl.DataFrame, columns: Sequence[str]) -> pl.Expr:
     """Encode the named columns as one JSON object per row.
@@ -213,13 +234,52 @@ class Predictor(ABC):
         """
         ...
 
+    def evaluation_frame(self) -> pl.DataFrame:
+        """Return the rows cross validation splits into folds.
+
+        The training frame by default. A model that fits on fewer rows
+        than it is scored on overrides this to return the scored rows
+        too, marking the fittable ones in :data:`FIT_COLUMN`, so its
+        test folds measure what it actually predicts.
+
+        Returns
+        -------
+        pl.DataFrame
+            Rows shaped like the training frame, optionally carrying
+            :data:`FIT_COLUMN`.
+        """
+        if self._model_dataframe is None:
+            self._model_dataframe = self.build_training_data()
+        return self._model_dataframe
+
+    def slice_metrics(self, results: Sequence[FoldResult]) -> dict[str, float]:
+        """Return metrics over named subsets of every held-out row.
+
+        Pooled across folds rather than averaged per fold: the subsets
+        worth watching are small, and a gameweek fold may hold three of
+        their rows or none. Empty by default.
+
+        Parameters
+        ----------
+        results : Sequence[FoldResult]
+            Every scored fold.
+
+        Returns
+        -------
+        dict[str, float]
+            Unprefixed metric names and values.
+        """
+        return {}
+
     def cross_validate(
         self, folds: Sequence[Fold]
     ) -> tuple[list[FoldResult], dict[str, float]]:
         """Score the model over every fold and summarise the results.
 
-        Folds with an empty side are skipped rather than scored: they
-        carry no signal and would poison the aggregate with nans.
+        Each fold's train side is cut to its fittable rows first; its
+        test side keeps everything. Folds with an empty side are skipped
+        rather than scored: they carry no signal and would poison the
+        aggregate with nans.
 
         Parameters
         ----------
@@ -235,7 +295,7 @@ class Predictor(ABC):
         """
         per_fold = [
             self.fit_predict_fold(fold)
-            for fold in folds
+            for fold in map(fit_side, folds)
             if not fold.train.is_empty() and not fold.test.is_empty()
         ]
         return per_fold, summarise(
@@ -340,18 +400,28 @@ class Predictor(ABC):
         The run is opened before the folds are scored, because the stored
         predictions are keyed on its id.
 
+        Folds are split from :meth:`evaluation_frame`, which may hold
+        rows the model is scored on but never fitted on. Those are
+        tested on and nothing more, in the folds and in the final fit.
+
         The final model is fitted on the whole frame, holdout included.
         The score therefore estimates the training procedure rather than
         the exact registered artifact, which is the trade that lets the
         deployed model see the most recent gameweeks.
         """
+        folds = list(self.fold_strategy.split(self.evaluation_frame()))
+        # The final fit reads the training frame, never the evaluation
+        # one: rows kept only to be tested on are not learned from.
         if self._model_dataframe is None:
             self._model_dataframe = self.build_training_data()
-        folds = list(self.fold_strategy.split(self._model_dataframe))
         mlflow.set_experiment(self.experiment_name)
         prefix = self.fold_strategy.metric_prefix
         with mlflow.start_run() as run:
             per_fold, agg = self.cross_validate(folds)
+            agg |= {
+                metric_name(prefix, key): value
+                for key, value in self.slice_metrics(per_fold).items()
+            }
             final_model = self.train_final(self._model_dataframe)
             mlflow.log_params(self.params)
             for step, result in enumerate(per_fold):

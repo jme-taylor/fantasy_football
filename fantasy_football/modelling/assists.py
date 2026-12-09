@@ -166,22 +166,20 @@ class AssistsRatePredictor(PositionPointsPredictor):
     @property
     @override
     def training_row_filter(self) -> str:
-        """Drop cameos, no-form rows, and legs with no assist count.
+        """Drop cameos and legs with no assist count.
 
         A cameo's per-90 rate is arithmetic noise with enormous
-        leverage. A no-form row teaches the model that the imputed
-        median is predictive. A leg with no published count has no target
-        at all.
+        leverage. A leg with no published count has no target at all.
+        Both are still *scored*, and cameos are still tested on in cross
+        validation.
 
-        All three are still *scored*, and there a debutant's rates come
-        back as the pooled median. The flag lets the model know it is
-        guessing; it cannot help it guess better. Per-position
-        imputation is the honest fix, and it belongs to both this head
-        and the goals one rather than to either alone.
+        No-form rows are fitted on, for the reason the goals head gives:
+        only then does :data:`NO_FORM_COLUMN` vary in training, which is
+        what lets the trees treat a debut's imputed rates as a guess
+        rather than as a median player.
         """
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
-            f"\n  AND mf.{NO_FORM_COLUMN} = 0"
             "\n  AND m.assists IS NOT NULL"
         )
 

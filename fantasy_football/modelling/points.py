@@ -24,14 +24,21 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 
 from fantasy_football.constants import PRECISION_K_BY_POSITION
-from fantasy_football.features.match_form import rolling_identity_sql
+from fantasy_football.features.match_form import (
+    NO_FORM_COLUMN,
+    rolling_identity_sql,
+)
 from fantasy_football.features.views import register_feature_views
 from fantasy_football.modelling.components import (
     PREDICTED_VALUE,
     Component,
     PointsComponent,
 )
-from fantasy_football.modelling.folds import Fold, FoldResult
+from fantasy_football.modelling.folds import (
+    PREDICTION_COLUMN,
+    Fold,
+    FoldResult,
+)
 from fantasy_football.modelling.metrics import (
     Metrics,
     PointsMetrics,
@@ -41,7 +48,11 @@ from fantasy_football.modelling.metrics import (
     skill_score,
     spearman_by_gw,
 )
-from fantasy_football.modelling.predictor import Predictor, feature_json
+from fantasy_football.modelling.predictor import (
+    FIT_COLUMN,
+    Predictor,
+    feature_json,
+)
 from fantasy_football.storage.tables import (
     BACKFILL_KIND,
     FORWARD_KIND,
@@ -282,6 +293,8 @@ class PositionPointsPredictor(Predictor):
     #: features whose null has a known meaning; everything else is left
     #: to the pipeline's imputer, which learns the fill from the data.
     FEATURE_FILLS: ClassVar[dict[str, float]] = {}
+    #: The frame before the fit-only filter, built once on first use.
+    _unfiltered_dataframe: pl.DataFrame | None = None
 
     @property
     def training_positions(self) -> tuple[str, ...]:
@@ -375,7 +388,8 @@ class PositionPointsPredictor(Predictor):
 
         For rows that would teach the model something false but still
         have to be scored: a cameo whose per-90 rate is arithmetic
-        noise, or a debut with no form behind it.
+        noise, or a debut with no form behind it. Such rows are still
+        tested on in cross validation -- see :meth:`evaluation_frame`.
         """
         return ""
 
@@ -518,6 +532,15 @@ class PositionPointsPredictor(Predictor):
             )
             seasons = f"\n  AND m.season IN ({named})"
         fit_only = self.training_row_filter if training else ""
+        if not training and self.training_row_filter:
+            # The fit-only predicate as a column rather than a filter, so
+            # cross validation can test on every scored leg and fit on
+            # the rest. A null comparison -- a form join that missed --
+            # is excluded here exactly as WHERE excludes it.
+            extra += (
+                f"\n    COALESCE((TRUE{self.training_row_filter}), FALSE)"
+                f" AS {FIT_COLUMN},"
+            )
         positions = ", ".join(
             f"'{position}'" for position in self.training_positions
         )
@@ -618,17 +641,97 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
         if not self._scoring_differs_from_training:
             return super().scoring_frame()
         if self._scoring_dataframe is None:
+            self._scoring_dataframe = self._own_position_rows(
+                self._unfiltered_frame()
+            ).drop(FIT_COLUMN, strict=False)
+        return self._scoring_dataframe
+
+    def _unfiltered_frame(self) -> pl.DataFrame:
+        """Return the frame without ``training_row_filter`` applied.
+
+        Carries :data:`FIT_COLUMN` when there is a fit-only filter to
+        mark, and every training position, served or not.
+        """
+        if self._unfiltered_dataframe is None:
             register_feature_views(self.connection)
             frame = self.fill_features(
                 self.connection.sql(self.model_frame_sql(training=False)).pl()
-            ).select(
+            )
+            flag = [FIT_COLUMN] if FIT_COLUMN in frame.columns else []
+            self._unfiltered_dataframe = frame.select(
                 KEY_COLUMNS
                 + [self.TARGET]
                 + self.frame_columns
+                + flag
                 + self.FEATURES
             )
-            self._scoring_dataframe = self._own_position_rows(frame)
-        return self._scoring_dataframe
+        return self._unfiltered_dataframe
+
+    @override
+    def evaluation_frame(self) -> pl.DataFrame:
+        """Return every leg with a known target, marked for fitting.
+
+        A model with a fit-only filter is scored on legs it never learns
+        from -- debuts with no form, cameos below its training floor --
+        and splitting folds from the training frame would leave exactly
+        those untested. They are kept here, and :data:`FIT_COLUMN` keeps
+        them out of each fold's fit.
+
+        Every training position stays in, as it does in the training
+        frame, so a pooled fold fits on the population the registered
+        model does. Legs with no target have nothing to be scored
+        against and are dropped.
+        """
+        if not self.training_row_filter:
+            return super().evaluation_frame()
+        return self._unfiltered_frame().filter(
+            pl.col(self.TARGET).is_not_null()
+        )
+
+    @property
+    def evaluation_slices(self) -> dict[str, pl.Expr]:
+        """Return the subsets of held-out rows scored on their own.
+
+        Debuts are split out wherever the model reads the no-form flag:
+        they are few enough that the overall score would hide a model
+        that handles them badly.
+        """
+        if NO_FORM_COLUMN not in self.FEATURES:
+            return {}
+        return {
+            "no_form": pl.col(NO_FORM_COLUMN) == 1.0,
+            "with_form": pl.col(NO_FORM_COLUMN) == 0.0,
+        }
+
+    @override
+    def slice_metrics(self, results: Sequence[FoldResult]) -> dict[str, float]:
+        """Score each evaluation slice over its rows from every fold.
+
+        Logged as ``{slice}_{metric}`` alongside ``{slice}_rows``, so a
+        slice too small to trust says so. A slice with no rows logs only
+        its count.
+        """
+        scored = [
+            result.scored for result in results if result.scored is not None
+        ]
+        if not self.evaluation_slices or not scored:
+            return {}
+        pooled = pl.concat(scored, how="vertical")
+        out: dict[str, float] = {}
+        for name, predicate in self.evaluation_slices.items():
+            rows = pooled.filter(predicate)
+            out[f"{name}_rows"] = float(rows.height)
+            if rows.is_empty():
+                continue
+            metrics = self.fold_metrics(
+                rows.drop(PREDICTION_COLUMN),
+                rows[PREDICTION_COLUMN].to_list(),
+            )
+            out |= {
+                f"{name}_{key}": value
+                for key, value in metrics.as_dict().items()
+            }
+        return out
 
     @property
     def _scoring_differs_from_training(self) -> bool:
@@ -910,6 +1013,13 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
         return FoldResult(
             metrics=self.fold_metrics(fold.test, predicted),
             predictions=self.fold_predictions(fold.test, predicted),
+            scored=(
+                fold.test.with_columns(
+                    pl.Series(PREDICTION_COLUMN, predicted, dtype=pl.Float64)
+                )
+                if self.evaluation_slices
+                else None
+            ),
         )
 
     @override

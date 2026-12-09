@@ -170,23 +170,23 @@ class GoalsRatePredictor(PositionPointsPredictor):
     @property
     @override
     def training_row_filter(self) -> str:
-        """Drop cameos, no-form rows, and legs with no goal count.
+        """Drop cameos and legs with no goal count.
 
         A cameo's per-90 rate is arithmetic noise with enormous
-        leverage. A no-form row teaches the model that the imputed
-        median is predictive. A leg with no published count has no target
-        at all.
+        leverage. A leg with no published count has no target at all.
+        Both are still *scored*, and cameos are still tested on in cross
+        validation.
 
-        All three are still *scored*. A debutant has to be, and there
-        the imputer fills his rates with the pooled median -- which,
-        since defenders are the largest group, reads a debut striker as
-        a forward who creates nothing. The flag lets the model know it
-        is guessing; it cannot help it guess better. Per-position
-        imputation is the honest fix.
+        No-form rows -- debuts and new signings -- are fitted on. Their
+        rate features are null and come back as the imputed median,
+        which alone would read a debut striker as an average defender.
+        It is :data:`NO_FORM_COLUMN` that stops it: fitted on, the flag
+        varies, so the trees can split debuts off and learn their rate
+        from position and team form. Excluded, it was constant at zero
+        and the model never read it.
         """
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
-            f"\n  AND mf.{NO_FORM_COLUMN} = 0"
             "\n  AND m.goals_scored IS NOT NULL"
         )
 
