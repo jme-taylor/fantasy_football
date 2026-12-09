@@ -8,6 +8,7 @@ residual deducting something else, and a training filter reading
 model back into a defenders-only one with almost no assists in it.
 """
 
+import polars as pl
 import pytest
 
 from fantasy_football.modelling.assists import (
@@ -42,9 +43,18 @@ from tests.unit.modelling.conftest import (
     append_rows,
 )
 
-# Two gameweeks: the first builds the form window, the second is the row
-# under test. A single-gameweek seed is dropped by the no-form filter.
+# Two gameweeks: the first is a debut with no form behind it, the
+# second has a window built from the first.
 GWS = (1, 2)
+
+
+def _gw2(predictor):
+    """Return the training rows with a form window behind them.
+
+    The gw1 debut is fitted on too; these tests are about the row under
+    test, not about who is fitted on.
+    """
+    return predictor.build_training_data().filter(pl.col("gw") == 2)
 
 
 def _predictor(cls, spec, connection):
@@ -199,7 +209,7 @@ def test_target_reads_fpls_count_and_not_the_stricter_feed(
     _seed_player(connection, assists=(1, 2))
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     assert frame["assists_per_90"].item() == pytest.approx(2.0)
     assert frame["assists"].item() == 2
@@ -221,7 +231,7 @@ def test_the_target_is_per_ninety_not_per_match(connection) -> None:
     _seed_player(connection, minutes=45, assists=(1, 1))
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     assert frame["assists_per_90"].item() == pytest.approx(2.0)
 
@@ -238,7 +248,7 @@ def test_every_outfield_position_reaches_the_training_frame(
         _seed_player(connection, element=element, position=position)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     assert frame.height == 3
 
@@ -250,7 +260,7 @@ def test_goalkeepers_are_left_out_of_the_fit(connection) -> None:
     _seed_player(connection, element=2, position="GK")
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     assert frame.height == 1
 
@@ -264,7 +274,7 @@ def test_position_reaches_the_model_as_indicator_columns(
         _seed_player(connection, element=element, position=position)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data().sort("element")
+    frame = _gw2(predictor).sort("element")
 
     assert frame["is_defender"].to_list() == [1.0, 0.0, 0.0]
     assert frame["is_midfielder"].to_list() == [0.0, 1.0, 0.0]
@@ -283,18 +293,21 @@ def test_short_appearances_are_dropped_from_the_fit(connection) -> None:
     assert predictor.build_training_data().is_empty()
 
 
-def test_rows_with_no_form_behind_them_are_dropped_from_the_fit(
-    connection,
-) -> None:
-    """A first appearance carries no signal, only an imputed median."""
+def test_rows_with_no_form_behind_them_are_fitted_on(connection) -> None:
+    """Debuts are fitted on, so the model can learn what the flag means.
+
+    Excluded, the no-form flag was zero on every training row and the
+    trees could never split on it: a debut's imputed rates read as a
+    median player rather than as a guess.
+    """
     _seed_fixtures(connection)
     _seed_player(connection)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = predictor.build_training_data().sort("gw")
 
-    # Two gameweeks were seeded and only the second has a window.
-    assert frame["gw"].to_list() == [2]
+    assert frame["gw"].to_list() == [1, 2]
+    assert frame["has_no_form"].to_list() == [1.0, 0.0]
 
 
 # --- The features it reads --------------------------------------------
@@ -306,7 +319,7 @@ def test_the_assist_rate_feature_reaches_the_frame(connection) -> None:
     _seed_player(connection, assists=(1, 0))
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     # One assist in the ninety minutes of the window behind gameweek two.
     assert frame["assists_per90_rolling_5"].item() == pytest.approx(1.0)
@@ -318,7 +331,7 @@ def test_creation_features_reach_the_frame(connection) -> None:
     _seed_player(connection)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    frame = predictor.build_training_data()
+    frame = _gw2(predictor)
 
     assert frame["chances_created_per90_rolling_5"].item() == pytest.approx(
         2.0
@@ -365,7 +378,7 @@ def test_every_served_position_is_scored(connection) -> None:
         _seed_player(connection, element=element, position=position)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    assert predictor.build_training_data().height == 3
+    assert _gw2(predictor).height == 3
     scored = predictor.scoring_frame()
     assert sorted(scored["element"].unique().to_list()) == [1, 2, 3]
 
@@ -408,7 +421,6 @@ def test_no_form_rows_are_still_scored(connection) -> None:
     _seed_player(connection)
     predictor = _predictor(AssistsRatePredictor, ASSISTS_SPEC, connection)
 
-    assert predictor.build_training_data()["gw"].to_list() == [2]
     assert predictor.scoring_frame()["gw"].sort().to_list() == [1, 2]
 
 
