@@ -14,7 +14,11 @@ from fantasy_football.modelling.components import (
     GOALS_POINTS_BY_POSITION,
     Component,
 )
-from fantasy_football.modelling.folds import ExpandingGameweekFoldStrategy
+from fantasy_football.modelling.folds import (
+    ExpandingGameweekFoldStrategy,
+    Fold,
+    FoldTestKey,
+)
 from fantasy_football.modelling.goals import (
     GOALS_SPEC,
     MINUTES_FLOOR,
@@ -22,6 +26,7 @@ from fantasy_football.modelling.goals import (
     GoalsRatePredictor,
 )
 from fantasy_football.modelling.points import position_dummy_names
+from fantasy_football.modelling.predictor import FIT_COLUMN
 from fantasy_football.storage.tables import (
     PLAYER_MATCH,
     PLAYER_MATCH_FPL,
@@ -377,3 +382,82 @@ def test_a_scored_debutant_is_flagged_rather_than_imputed_silently(
     frame = predictor.scoring_frame().sort("gw")
 
     assert frame["has_no_form"].to_list() == [1.0, 0.0]
+
+
+# --- Evaluation covers what is scored ---------------------------------
+
+
+def test_no_form_rows_are_tested_but_not_fitted(connection) -> None:
+    """Cross validation must measure the debuts the model predicts live.
+
+    Splitting folds from the training frame left them out of every test
+    fold, so the metrics said nothing about the rows the model is most
+    likely to get wrong.
+    """
+    _seed_fixtures(connection)
+    _seed_player(connection)
+    predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
+
+    frame = predictor.evaluation_frame().sort("gw")
+
+    assert frame["gw"].to_list() == [1, 2]
+    assert frame[FIT_COLUMN].to_list() == [False, True]
+    # The training frame itself is untouched.
+    assert predictor.build_training_data()["gw"].to_list() == [2]
+
+
+def test_cameos_are_tested_but_not_fitted(connection) -> None:
+    """A leg below the training floor is scored live, so it is tested."""
+    _seed_fixtures(connection)
+    _seed_player(connection, minutes=MINUTES_FLOOR - 1, goals=(1, 1))
+    predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
+
+    frame = predictor.evaluation_frame()
+
+    assert frame.height == 2
+    assert not frame[FIT_COLUMN].any()
+
+
+def test_legs_with_no_target_are_not_tested(connection) -> None:
+    """A leg with no goal count has nothing to be scored against."""
+    _seed_fixtures(connection)
+    _seed_player(connection)
+    connection.execute("UPDATE player_match SET goals_scored = NULL")
+    predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
+
+    assert predictor.evaluation_frame().is_empty()
+
+
+def test_cross_validation_fits_only_on_fittable_rows(connection) -> None:
+    """A fold tests every row but fits only on the marked ones."""
+    _seed_fixtures(connection)
+    _seed_player(connection, goals=(1, 0))
+    predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
+    frame = predictor.evaluation_frame()
+    fold = Fold(train=frame, test=frame, test_key=FoldTestKey(SEASON))
+
+    [result], _ = predictor.cross_validate([fold])
+
+    assert result.predictions["gw"].sort().to_list() == [1, 2]
+    # Fitted on the gw2 row alone, whose target is zero; the gw1 goal
+    # would pull the prediction up had it been fitted on.
+    assert result.predictions["predicted_points"].to_list() == [0.0, 0.0]
+
+
+def test_metrics_are_reported_for_no_form_rows_separately(
+    connection,
+) -> None:
+    """A change in debutant performance must stay visible on its own."""
+    _seed_fixtures(connection)
+    _seed_player(connection)
+    predictor = _predictor(GoalsRatePredictor, GOALS_SPEC, connection)
+    frame = predictor.evaluation_frame()
+    fold = Fold(train=frame, test=frame, test_key=FoldTestKey(SEASON))
+
+    results, _ = predictor.cross_validate([fold])
+    sliced = predictor.slice_metrics(results)
+
+    assert sliced["no_form_rows"] == 1.0
+    assert sliced["with_form_rows"] == 1.0
+    assert "no_form_brier" in sliced
+    assert "with_form_brier" in sliced

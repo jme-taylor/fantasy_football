@@ -177,7 +177,8 @@ class GoalsRatePredictor(PositionPointsPredictor):
         median is predictive. A leg with no published count has no target
         at all.
 
-        All three are still *scored*. A debutant has to be, and there
+        All three are still *scored*, and the first two are still
+        tested on in cross validation. A debutant has to be, and there
         the imputer fills his rates with the pooled median -- which,
         since defenders are the largest group, reads a debut striker as
         a forward who creates nothing. The flag lets the model know it

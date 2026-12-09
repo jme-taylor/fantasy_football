@@ -52,10 +52,20 @@ class FoldResult:
     predictions : pl.DataFrame
         One row per scored row, shaped for the model's evaluation table
         but without ``run_id``, which only the run itself knows.
+    scored : pl.DataFrame | None
+        The fold's test rows as the model saw them, with the prediction
+        in :data:`PREDICTION_COLUMN`. Kept so metrics can be recomputed
+        over a subset of rows pooled across folds. None when the model
+        does not slice its metrics.
     """
 
     metrics: Metrics
     predictions: pl.DataFrame
+    scored: pl.DataFrame | None = None
+
+
+#: The prediction column on :attr:`FoldResult.scored`.
+PREDICTION_COLUMN = "_predicted"
 
 
 def gameweek_ordinals(

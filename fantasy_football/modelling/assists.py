@@ -173,7 +173,8 @@ class AssistsRatePredictor(PositionPointsPredictor):
         median is predictive. A leg with no published count has no target
         at all.
 
-        All three are still *scored*, and there a debutant's rates come
+        All three are still *scored*, and the first two are still
+        tested on in cross validation. There a debutant's rates come
         back as the pooled median. The flag lets the model know it is
         guessing; it cannot help it guess better. Per-position
         imputation is the honest fix, and it belongs to both this head
