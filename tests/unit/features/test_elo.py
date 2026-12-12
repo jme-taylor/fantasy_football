@@ -1,353 +1,250 @@
-import logging
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import date, datetime
 
-import pandas as pd
+import duckdb
 import polars as pl
 import pytest
+import requests
 
-from fantasy_football.constants import CLUBELO_SCRAPE_NAMES, CLUBELO_TO_FPL
+from fantasy_football.constants import CLUBELO_TO_FPL
 from fantasy_football.features import elo
-from fantasy_football.features.elo import build_team_elo, normalize_elo_frame
+from fantasy_football.features.elo import (
+    ClubEloUnavailableError,
+    build_team_elo,
+    fetch_date_page,
+    parse_date_page,
+)
+from fantasy_football.storage.tables import CLUB_ELO_RATING, TEAM_FIXTURE
 
 
-def _clubelo_df(rows: list[dict]) -> pd.DataFrame:
-    return pd.DataFrame(
-        rows,
-        columns=pd.Index(
-            ["Rank", "Club", "Country", "Level", "Elo", "From", "To"]
+def _row(country: str, club: str, rating: int | str) -> str:
+    return (
+        f'<tr><td class="l"><a href="/{country}"><img alt="{country}"></a> '
+        f'<a href="/{club.replace(" ", "")}"><span class="NonAst">XXX</span>'
+        f'<span class="Ast">{club}</span></a></td>'
+        f'<td class="r">{rating}</td></tr>'
+    )
+
+
+def _page(day: date, clubs: dict[str, int | str]) -> str:
+    """Build a cut-down clubelo.com date page with the markup we parse."""
+    rows = "".join(_row("ENG", club, rating) for club, rating in clubs.items())
+    return (
+        f"<html><body><div class='blatt'><h1>{day.isoformat()}</h1>"
+        f"<table>{rows}{_row('ESP', 'Barcelona', 1990)}"
+        '<tr><td class="l"><i> Level 2 (24 teams)</i></td>'
+        "<td><i>1584</i></td></tr></table></div></body></html>"
+    )
+
+
+class _FakeSession:
+    """Serves canned pages per date, recording each request."""
+
+    def __init__(self, pages: dict[date, str], fail_on: date | None = None):
+        self.pages = pages
+        self.fail_on = fail_on
+        self.requested: list[date] = []
+        self.timeouts: list[object] = []
+
+    def __enter__(self) -> "_FakeSession":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def get(self, url: str, timeout: object = None) -> requests.Response:
+        day = date.fromisoformat(url.rsplit("/", 1)[1])
+        self.requested.append(day)
+        self.timeouts.append(timeout)
+        if day == self.fail_on:
+            raise requests.ConnectTimeout("timed out")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = self.pages[day].encode()
+        return response
+
+
+@pytest.fixture(autouse=True)
+def _no_fetch_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop the pause between page fetches."""
+    monkeypatch.setattr(elo, "_FETCH_DELAY_SECONDS", 0)
+
+
+def _fixtures(db: duckdb.DuckDBPyConnection, *kickoffs: date) -> None:
+    """Store one team_fixture row per kickoff date, at 15:00."""
+    TEAM_FIXTURE.append(
+        db,
+        pl.DataFrame(
+            {
+                "season": "2025-26",
+                "gw": list(range(1, len(kickoffs) + 1)),
+                "team": "Arsenal",
+                "is_home": True,
+                "opposition": "Spurs",
+                "kickoff_time": [
+                    datetime(d.year, d.month, d.day, 15) for d in kickoffs
+                ],
+            }
         ),
     )
 
 
-def test_normalize_elo_frame_maps_names_and_renames_columns() -> None:
-    """Verify normalize_elo_frame maps team names and renames columns correctly."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 1.0,
-                "Club": "Arsenal",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 2000.0,
-                "From": "2025-08-01",
-                "To": "2025-08-07",
-            },
-            {
-                "Rank": 5.0,
-                "Club": "Tottenham",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1850.0,
-                "From": "2025-08-01",
-                "To": "2025-08-07",
-            },
-        ]
-    )
-
-    result = normalize_elo_frame(raw)
-
-    assert sorted(result.columns) == ["elo", "from_date", "team", "to_date"]
-    teams = sorted(result["team"].to_list())
-    assert teams == ["Arsenal", "Spurs"]
-
-
-def test_normalize_elo_frame_warns_and_drops_unknown_teams(
-    caplog: pytest.LogCaptureFixture,
+def _use_session(
+    monkeypatch: pytest.MonkeyPatch, session: _FakeSession
 ) -> None:
-    """Verify normalize_elo_frame warns and drops unknown teams."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 1.0,
-                "Club": "Mystery FC",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1500.0,
-                "From": "2025-08-01",
-                "To": "2025-08-07",
-            },
-        ]
+    monkeypatch.setattr(elo.requests, "Session", lambda: session)
+
+
+def test_parse_date_page_reads_english_clubs_only() -> None:
+    """Verify only ENG rows are read, with their ratings as floats."""
+    day = date(2025, 5, 24)
+    page = _page(day, {"Arsenal": 1984, "Ipswich": "1667p"})
+
+    result = parse_date_page(page, day)
+
+    assert result.to_dicts() == [
+        {"club": "Arsenal", "elo": 1984.0, "date": day},
+        {"club": "Ipswich", "elo": 1667.0, "date": day},
+    ]
+
+
+def test_parse_date_page_rejects_a_page_for_another_date() -> None:
+    """Verify an out-of-window date, which serves today's page, raises."""
+    page = _page(date(2026, 12, 11), {"Arsenal": 2039})
+
+    with pytest.raises(ClubEloUnavailableError, match="outside"):
+        parse_date_page(page, date(2024, 12, 1))
+
+
+def test_parse_date_page_raises_when_no_clubs_found() -> None:
+    """Verify a markup change surfaces as an error, not an empty frame."""
+    day = date(2025, 5, 24)
+    page = f"<html><h1>{day.isoformat()}</h1></html>"
+
+    with pytest.raises(ClubEloUnavailableError, match="markup"):
+        parse_date_page(page, day)
+
+
+def test_fetch_date_page_sets_a_timeout_and_wraps_errors() -> None:
+    """Verify requests carry a timeout and failures raise a clear error."""
+    day = date(2025, 5, 24)
+    session = _FakeSession({}, fail_on=day)
+
+    with pytest.raises(ClubEloUnavailableError, match="Could not fetch"):
+        fetch_date_page(day, session)  # type: ignore[arg-type]
+
+    assert session.timeouts == [elo._TIMEOUT]
+
+
+def test_build_team_elo_takes_the_day_before_and_maps_aliases(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify each kickoff reads the previous day's page, per FPL alias."""
+    eve = date(2025, 5, 24)
+    _fixtures(db, date(2025, 5, 25))
+    session = _FakeSession(
+        {eve: _page(eve, {"Ipswich": 1667, "Tottenham": 1836, "Hull": 1550})}
     )
+    _use_session(monkeypatch, session)
 
-    with caplog.at_level(
-        logging.WARNING, logger="fantasy_football.features.elo"
-    ):
-        result = normalize_elo_frame(raw)
+    result = build_team_elo(db, today=date(2026, 1, 1))
 
+    assert session.requested == [eve]
+    assert result.to_dicts() == [
+        {"team": "Hull City", "elo": 1550.0, "date": eve},
+        {"team": "Ipswich", "elo": 1667.0, "date": eve},
+        {"team": "Ipswich Town", "elo": 1667.0, "date": eve},
+        {"team": "Spurs", "elo": 1836.0, "date": eve},
+    ]
+
+
+def test_build_team_elo_stores_every_english_club(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify unmapped English clubs are stored, though not returned."""
+    eve = date(2025, 5, 24)
+    _fixtures(db, date(2025, 5, 25))
+    page = _page(eve, {"Arsenal": 1984, "Middlesbrough": 1604})
+    _use_session(monkeypatch, _FakeSession({eve: page}))
+
+    result = build_team_elo(db, today=date(2026, 1, 1))
+
+    assert result["team"].to_list() == ["Arsenal"]
+    assert CLUB_ELO_RATING.load(db)["club"].to_list() == [
+        "Arsenal",
+        "Middlesbrough",
+    ]
+
+
+def test_build_team_elo_reuses_stored_pages(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a past page is fetched once, then read from the table."""
+    eve = date(2025, 5, 24)
+    _fixtures(db, date(2025, 5, 25))
+    _use_session(
+        monkeypatch, _FakeSession({eve: _page(eve, {"Arsenal": 1984})})
+    )
+    build_team_elo(db, today=date(2026, 1, 1))
+
+    second = _FakeSession({})
+    _use_session(monkeypatch, second)
+    result = build_team_elo(db, today=date(2026, 1, 1))
+
+    assert second.requested == []
+    assert result["elo"].to_list() == [1984.0]
+
+
+def test_build_team_elo_does_not_store_todays_page(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify today's ratings are returned but refetched on the next call."""
+    today = date(2026, 12, 11)
+    _fixtures(db, date(2026, 12, 12))
+    session = _FakeSession({today: _page(today, {"Arsenal": 2039})})
+    _use_session(monkeypatch, session)
+
+    first = build_team_elo(db, today=today)
+    build_team_elo(db, today=today)
+
+    assert first["elo"].to_list() == [2039.0]
+    assert session.requested == [today, today]
+    assert CLUB_ELO_RATING.load(db).is_empty()
+
+
+def test_build_team_elo_skips_dates_outside_the_site_history(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify pre-window and future pages aren't requested."""
+    _fixtures(db, date(2024, 8, 17), date(2027, 1, 1))
+    session = _FakeSession({})
+    _use_session(monkeypatch, session)
+
+    result = build_team_elo(db, today=date(2026, 12, 11))
+
+    assert session.requested == []
     assert result.is_empty()
-    assert any(
-        "Mystery FC" in r.getMessage()
-        for r in caplog.records
-        if r.levelno == logging.WARNING
-    )
 
 
-def test_normalize_elo_frame_drops_rows_before_history_start() -> None:
-    """Verify rows whose to_date is before ELO_HISTORY_START are dropped."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 1.0,
-                "Club": "Arsenal",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1500.0,
-                "From": "1950-01-01",
-                "To": "1950-01-08",
-            },
-            {
-                "Rank": 1.0,
-                "Club": "Arsenal",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1900.0,
-                "From": "2016-08-01",
-                "To": "2016-08-07",
-            },
-            {
-                "Rank": 1.0,
-                "Club": "Arsenal",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 2000.0,
-                "From": "2025-08-01",
-                "To": "2025-08-07",
-            },
-        ]
-    )
-
-    result = normalize_elo_frame(raw)
-
-    assert result.height == 2
-    assert sorted(result["elo"].to_list()) == [1900.0, 2000.0]
-
-
-def test_normalize_elo_frame_fans_out_multi_alias_clubs() -> None:
-    """A ClubElo club with two FPL names yields one row per alias."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 30.0,
-                "Club": "Ipswich",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1500.0,
-                "From": "2026-08-01",
-                "To": "2026-08-07",
-            },
-        ]
-    )
-
-    result = normalize_elo_frame(raw)
-
-    assert sorted(result["team"].to_list()) == ["Ipswich", "Ipswich Town"]
-    assert result["elo"].to_list() == [1500.0, 1500.0]
-
-
-def test_normalize_elo_frame_keeps_single_alias_clubs_at_one_row() -> None:
-    """A club with one FPL name is not duplicated by the alias explode."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 1.0,
-                "Club": "Arsenal",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 2000.0,
-                "From": "2026-08-01",
-                "To": "2026-08-07",
-            },
-        ]
-    )
-
-    result = normalize_elo_frame(raw)
-
-    assert result.height == 1
-    assert result["team"].to_list() == ["Arsenal"]
-
-
-def test_normalize_elo_frame_maps_promoted_clubs() -> None:
-    """Coventry and Hull resolve to their 2026-27 FPL names."""
-    raw = _clubelo_df(
-        [
-            {
-                "Rank": 60.0,
-                "Club": "Coventry",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1450.0,
-                "From": "2026-08-01",
-                "To": "2026-08-07",
-            },
-            {
-                "Rank": 70.0,
-                "Club": "Hull",
-                "Country": "ENG",
-                "Level": 1,
-                "Elo": 1400.0,
-                "From": "2026-08-01",
-                "To": "2026-08-07",
-            },
-        ]
-    )
-
-    result = normalize_elo_frame(raw)
-
-    assert sorted(result["team"].to_list()) == ["Coventry City", "Hull City"]
-
-
-def test_build_team_elo_uses_cache_when_fresh(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_build_team_elo_keeps_progress_before_raising(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify build_team_elo uses cache when it is fresh."""
-    cache = tmp_path / "team_elo.csv"
-    pl.DataFrame(
-        {
-            "team": ["Arsenal"],
-            "elo": [2000.0],
-            "from_date": [datetime(2025, 8, 1).date()],
-            "to_date": [datetime(2025, 8, 7).date()],
-        }
-    ).write_csv(cache)
-    monkeypatch.setattr(elo, "TRANSFORMED_DATA_FOLDER", tmp_path)
+    """Verify a failed fetch raises but keeps the pages already stored."""
+    ok, bad = date(2025, 5, 1), date(2025, 5, 2)
+    _fixtures(db, date(2025, 5, 2), date(2025, 5, 3))
+    session = _FakeSession({ok: _page(ok, {"Arsenal": 1990})}, fail_on=bad)
+    _use_session(monkeypatch, session)
 
-    called = {"n": 0}
+    with pytest.raises(ClubEloUnavailableError):
+        build_team_elo(db, today=date(2026, 1, 1))
 
-    class FakeClubElo:
-        def scrape_team(self, team: str) -> pd.DataFrame:
-            called["n"] += 1
-            return _clubelo_df([])
-
-    monkeypatch.setattr(elo, "ClubElo", FakeClubElo)
-    monkeypatch.setattr(elo, "ELO_CACHE_TTL_HOURS", 24)
-
-    result = build_team_elo(force=False)
-
-    assert called["n"] == 0
-    assert result["team"].to_list() == ["Arsenal"]
-
-
-def test_build_team_elo_force_bypasses_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify build_team_elo force flag bypasses cache."""
-    cache = tmp_path / "team_elo.csv"
-    pl.DataFrame(
-        {
-            "team": ["Arsenal"],
-            "elo": [1.0],
-            "from_date": [datetime(2025, 8, 1).date()],
-            "to_date": [datetime(2025, 8, 7).date()],
-        }
-    ).write_csv(cache)
-    monkeypatch.setattr(elo, "TRANSFORMED_DATA_FOLDER", tmp_path)
-    monkeypatch.setattr(elo, "CLUBELO_SCRAPE_NAMES", ["Arsenal"])
-    monkeypatch.setattr(elo, "CLUBELO_TO_FPL", {"Arsenal": ["Arsenal"]})
-
-    class FakeClubElo:
-        def scrape_team(self, team: str) -> pd.DataFrame:
-            return _clubelo_df(
-                [
-                    {
-                        "Rank": 1.0,
-                        "Club": team,
-                        "Country": "ENG",
-                        "Level": 1,
-                        "Elo": 2050.0,
-                        "From": "2025-08-08",
-                        "To": "2025-08-14",
-                    },
-                ]
-            )
-
-    monkeypatch.setattr(elo, "ClubElo", FakeClubElo)
-
-    result = build_team_elo(force=True)
-
-    assert result["elo"].to_list() == [2050.0]
-
-
-def test_build_team_elo_falls_back_to_cache_on_scrape_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Verify build_team_elo falls back to cache when scrape fails."""
-    cache = tmp_path / "team_elo.csv"
-    pl.DataFrame(
-        {
-            "team": ["Arsenal"],
-            "elo": [1900.0],
-            "from_date": [datetime(2025, 8, 1).date()],
-            "to_date": [datetime(2025, 8, 7).date()],
-        }
-    ).write_csv(cache)
-    # Make the cache file appear stale.
-    stale = (datetime.now() - timedelta(hours=48)).timestamp()
-    import os
-
-    os.utime(cache, (stale, stale))
-
-    monkeypatch.setattr(elo, "TRANSFORMED_DATA_FOLDER", tmp_path)
-    monkeypatch.setattr(elo, "CLUBELO_SCRAPE_NAMES", ["Arsenal"])
-    monkeypatch.setattr(elo, "CLUBELO_TO_FPL", {"Arsenal": ["Arsenal"]})
-    monkeypatch.setattr(elo, "ELO_CACHE_TTL_HOURS", 24)
-
-    class ExplodingClubElo:
-        def scrape_team(self, team: str) -> pd.DataFrame:
-            raise RuntimeError("network down")
-
-    monkeypatch.setattr(elo, "ClubElo", ExplodingClubElo)
-
-    with caplog.at_level(
-        logging.WARNING, logger="fantasy_football.features.elo"
-    ):
-        result = build_team_elo(force=False)
-
-    assert result["elo"].to_list() == [1900.0]
-    assert any(
-        "network down" in r.getMessage()
-        or "scrape failed" in r.getMessage().lower()
-        for r in caplog.records
-    )
-
-
-def test_build_team_elo_scrape_failure_no_cache_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify build_team_elo raises when scrape fails and no cache exists."""
-    monkeypatch.setattr(elo, "TRANSFORMED_DATA_FOLDER", tmp_path)
-    monkeypatch.setattr(elo, "CLUBELO_SCRAPE_NAMES", ["Arsenal"])
-    monkeypatch.setattr(elo, "CLUBELO_TO_FPL", {"Arsenal": ["Arsenal"]})
-
-    class ExplodingClubElo:
-        def scrape_team(self, team: str) -> pd.DataFrame:
-            raise RuntimeError("network down")
-
-    monkeypatch.setattr(elo, "ClubElo", ExplodingClubElo)
-
-    with pytest.raises(RuntimeError):
-        build_team_elo(force=True)
-
-
-def test_scrape_names_cover_every_mapped_club() -> None:
-    """Verify every club in CLUBELO_TO_FPL is actually scraped.
-
-    The slug ClubElo's API expects is the `Club` value with spaces removed,
-    so the two constants must stay in lockstep -- adding a promoted club to
-    one but not the other silently leaves it without an ELO series.
-    """
-    assert sorted(CLUBELO_SCRAPE_NAMES) == sorted(
-        club.replace(" ", "") for club in CLUBELO_TO_FPL
-    )
+    assert CLUB_ELO_RATING.load(db)["date"].to_list() == [ok]
 
 
 def test_fpl_aliases_are_unique_across_clubs() -> None:
     """Verify no FPL club name maps to more than one ClubElo club.
 
-    The alias join in normalize_elo_frame is on the FPL name, so a duplicate
-    alias would fan a fixture out onto two different ELO series.
+    The alias join is on the FPL name, so a duplicate alias would fan a
+    fixture out onto two different ELO series.
     """
     aliases = [name for names in CLUBELO_TO_FPL.values() for name in names]
     assert len(aliases) == len(set(aliases))

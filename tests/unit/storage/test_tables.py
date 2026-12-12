@@ -189,8 +189,8 @@ def test_generated_ddl_matches_legacy_ddl(table, legacy):
 
 
 def test_tables_tuple_covers_every_spec():
-    """``TABLES`` holds all nineteen specs, so loops cannot miss one."""
-    assert len(TABLES) == 19
+    """``TABLES`` holds all twenty specs, so loops cannot miss one."""
+    assert len(TABLES) == 20
     assert {t.name for t in TABLES} == {
         "player_week",
         "team_fixture",
@@ -211,6 +211,7 @@ def test_tables_tuple_covers_every_spec():
         "tm_transfer",
         "tm_market_value",
         "tm_player_map",
+        "club_elo_rating",
     }
 
 

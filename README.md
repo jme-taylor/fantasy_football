@@ -164,8 +164,12 @@ reloads everything as a recovery escape hatch.
 The optimiser reads `points_prediction` directly: forward-kind rows summed
 from match to gameweek grain, joined onto the current roster for name, club,
 position and price. Its own output (`optimisation_plan.jsonl` and
-`optimisation_plan.md`) is written under `data/transformed/`, alongside the
-`team_elo.csv` cache.
+`optimisation_plan.md`) is written under `data/transformed/`.
+
+Team Elo ratings live in `club_elo_rating`, scraped on demand from
+clubelo.com's daily ranking pages by `features/elo.py:build_team_elo`, not by
+`main()`. The site keeps only about two years of pages, so a rebuild loses
+ratings that can't be fetched again.
 
 ## Data sources
 

@@ -55,13 +55,10 @@ DEFCON_THRESHOLD_BY_POSITION: dict[str, int] = {
 # chance on a 0/25/50/75/100 scale, so 75 means "likely to play".
 FIT_THRESHOLD: int = 75
 
-# ELO scrape cache
-ELO_CACHE_TTL_HOURS: int = 24
-
-# Earliest date for which we care about historic ELO ratings.
-# Chosen to be slightly before 2016-17 GW1 (2016-08-13), the earliest fixture
-# in our raw FPL data.
-ELO_HISTORY_START: date = date(2016, 8, 1)
+# Earliest date clubelo.com serves a ratings page for. The site keeps a
+# rolling ~2-year window; older dates silently serve today's page. Match
+# dates before this get no ELO rating (see features/elo.py, issue #66).
+CLUBELO_PAGES_START: date = date(2024, 12, 31)
 
 # MLflow experiment for the minutes-played classifier (single experiment;
 # the model is one classifier across all positions, not per-position).
@@ -86,45 +83,7 @@ PRECISION_K_BY_POSITION: dict[str, int] = {
 # MLflow tracking store (sqlite file under the gitignored models/ folder).
 MLFLOW_TRACKING_URI: str = f"sqlite:///{MLFLOW_DB_PATH}"
 
-# URL slugs passed to ScraperFC ClubElo's scrape_team(name).
-# This must cover every club appearing in *any* season we hold data for, not
-# just the current top flight -- a club relegated years ago still needs its
-# ELO series for backtests over the season it played in.
-# Update this when team set changes (promotions/relegations).
-CLUBELO_SCRAPE_NAMES: list[str] = [
-    "Arsenal",
-    "AstonVilla",
-    "Bournemouth",
-    "Brentford",
-    "Brighton",
-    "Burnley",
-    "Chelsea",
-    "Coventry",
-    "CrystalPalace",
-    "Everton",
-    "Fulham",
-    "Hull",
-    "Ipswich",
-    "Leeds",
-    "Leicester",
-    "Liverpool",
-    "Luton",
-    "ManCity",
-    "ManUnited",
-    "Newcastle",
-    "Norwich",
-    "Forest",
-    "SheffieldUnited",
-    "Southampton",
-    "Sunderland",
-    "Tottenham",
-    "Watford",
-    "WestBrom",
-    "WestHam",
-    "Wolves",
-]
-
-# Mapping from the `Club` column value (as returned by ClubElo) to every FPL
+# Mapping from the club name on clubelo.com's ranking pages to every FPL
 # club name that club has carried. It is one-to-many because FPL renames
 # clubs between seasons: team_fixture says "Ipswich" in 2024-25 and
 # "Ipswich Town" in 2026-27, and an as-of ELO join matches on the club name

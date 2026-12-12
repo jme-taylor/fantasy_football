@@ -661,6 +661,24 @@ TM_PLAYER_MAP = Table(
     unique=(("tm_player_id",),),
 )
 
+# Every English club's rating off clubelo.com's daily ranking pages, one
+# row per club per page fetched. Raw ClubElo names, not FPL ones, so adding
+# a club to CLUBELO_TO_FPL needs no re-scrape. Populated on demand by
+# features/elo.py:build_team_elo, not by main(). The site keeps only ~2
+# years of pages, so reset_database loses ratings that cannot be re-fetched.
+CLUB_ELO_RATING = Table(
+    name="club_elo_rating",
+    schema=pl.Schema(
+        {
+            "date": pl.Date,
+            "club": pl.Utf8,
+            "elo": pl.Float64,
+        }
+    ),
+    primary_key=("date", "club"),
+    order_by=("date", "club"),
+)
+
 # Every stored table. ``get_connection`` and ``reset_database`` loop over
 # this, so a new table cannot be forgotten by either.
 TABLES: tuple[Table, ...] = (
@@ -683,6 +701,7 @@ TABLES: tuple[Table, ...] = (
     TM_TRANSFER,
     TM_MARKET_VALUE,
     TM_PLAYER_MAP,
+    CLUB_ELO_RATING,
 )
 
 
