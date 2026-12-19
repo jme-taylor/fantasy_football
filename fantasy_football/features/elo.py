@@ -5,11 +5,14 @@ and every wrapper library calls it, so ratings come from the website's date
 pages instead: ``https://clubelo.com/{YYYY-MM-DD}`` lists every club's rating
 on that date. See GitHub issue #66.
 
-Only ClubElo's own values are used. FCI's ``matches.csv`` also carries team
-Elo, but it is a lagged snapshot on a different scale and stops at 2026-27
-GW2, so it is deliberately not mixed in.
+The site only keeps pages back to ``CLUBELO_PAGES_START``. The 2024-25
+match dates before that are backfilled from FCI's ``matches.csv``, which
+records ClubElo's live pre-match ratings, converted to the date pages'
+revised scale at a constant rate (see ``FCI_ELO_BACKFILL_SLOPE``). FCI is
+used for nothing else: it is on a different scale, and stops at 2026-27 GW2.
 """
 
+import io
 import logging
 import re
 import time
@@ -20,13 +23,26 @@ import polars as pl
 import requests
 from bs4 import BeautifulSoup
 
-from fantasy_football.constants import CLUBELO_PAGES_START, CLUBELO_TO_FPL
+from fantasy_football.constants import (
+    CLUBELO_PAGES_START,
+    CLUBELO_TO_FPL,
+    FCI_ELO_BACKFILL_INTERCEPT,
+    FCI_ELO_BACKFILL_SEASON,
+    FCI_ELO_BACKFILL_SLOPE,
+)
 from fantasy_football.storage import engine
 from fantasy_football.storage.tables import CLUB_ELO_RATING, TEAM_FIXTURE
 
 logger = logging.getLogger(__name__)
 
 _URL = "https://clubelo.com/{day}"
+_FCI_URL = (
+    "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/"
+    f"data/{FCI_ELO_BACKFILL_SEASON}/{{path}}"
+)
+_FCI_GAMEWEEKS = range(1, 39)
+# The first day the backfill can cover: FCI starts at 2024-25.
+_FCI_BACKFILL_START = date(2024, 7, 1)
 # Connect, read. The API outage hung ScraperFC for 75s+ with no timeout.
 _TIMEOUT = (5, 30)
 # Pause between page fetches, to go easy on a site with no API right now.
@@ -37,7 +53,7 @@ _OUTPUT_SCHEMA = {"team": pl.Utf8, "elo": pl.Float64, "date": pl.Date}
 
 
 class ClubEloUnavailableError(RuntimeError):
-    """clubelo.com could not be reached, or served the wrong page."""
+    """clubelo.com or FCI could not be reached, or served the wrong page."""
 
 
 def parse_date_page(html: str, day: date) -> pl.DataFrame:
@@ -66,15 +82,24 @@ def parse_date_page(html: str, day: date) -> pl.DataFrame:
     """
     soup = BeautifulSoup(html, "html.parser")
     heading = soup.h1.get_text(strip=True) if soup.h1 else None
+    if not heading and soup.h1 and soup.h1.a:
+        # Today's date redirects to the home page, whose heading is an
+        # empty link to the date, e.g. <a href="/2026-12-12/"></a>.
+        heading = str(soup.h1.a.get("href", "")).strip("/")
     if heading != day.isoformat():
         raise ClubEloUnavailableError(
             f"clubelo.com served the page for {heading!r} when asked for "
             f"{day}; that date is outside the site's history"
         )
     rows = []
-    for cell in soup.select("td.r"):
-        club_cell = cell.parent.find("td", class_="l")
-        if club_cell is None or club_cell.find("a", href="/ENG") is None:
+    for row in soup.select("tr"):
+        club_cell = row.select_one(":scope > td.l")
+        cell = row.select_one(":scope > td.r")
+        if (
+            club_cell is None
+            or cell is None
+            or club_cell.select_one('a[href="/ENG"]') is None
+        ):
             continue
         name = club_cell.select_one("span.Ast")
         # Provisional ratings (lower-league clubs) carry a suffix: "1186p".
@@ -113,6 +138,104 @@ def fetch_date_page(day: date, session: requests.Session) -> pl.DataFrame:
     return parse_date_page(response.text, day)
 
 
+def parse_fci_matches(
+    matches: pl.DataFrame, teams: pl.DataFrame
+) -> pl.DataFrame:
+    """Convert FCI's per-match Elo to backfill rows on the date pages' scale.
+
+    Each side of a match becomes one row, dated the day before kickoff like
+    a date page, at ``FCI_ELO_BACKFILL_SLOPE * elo +
+    FCI_ELO_BACKFILL_INTERCEPT``.
+
+    Parameters
+    ----------
+    matches: pl.DataFrame
+        FCI ``matches.csv`` rows: ``kickoff_time``, ``home_team``,
+        ``away_team`` (FPL team codes) and ``home_team_elo``,
+        ``away_team_elo``.
+    teams: pl.DataFrame
+        FCI ``teams.csv``: ``code`` and ``name`` (the FPL name).
+
+    Returns
+    -------
+    pl.DataFrame
+        ``club`` (ClubElo's name), ``elo`` and ``date``, for matches before
+        ``CLUBELO_PAGES_START`` that carry a rating.
+
+    Raises
+    ------
+    ValueError
+        If a team has no ClubElo name in ``CLUBELO_TO_FPL``.
+    """
+    to_club = {
+        fpl: club for club, names in CLUBELO_TO_FPL.items() for fpl in names
+    }
+    names = dict(zip(teams["code"], teams["name"], strict=True))
+    sides = pl.concat(
+        matches.select(
+            date=pl.col("kickoff_time")
+            .cast(pl.Utf8)
+            .str.slice(0, 10)
+            .str.to_date()
+            - pl.duration(days=1),
+            code=pl.col(f"{side}_team").cast(pl.Int64),
+            live=pl.col(f"{side}_team_elo").cast(pl.Float64, strict=False),
+        )
+        for side in ("home", "away")
+    ).filter(
+        pl.col("date") < CLUBELO_PAGES_START, pl.col("live").is_not_null()
+    )
+    team_names = sides["code"].replace_strict(names, return_dtype=pl.Utf8)
+    unmapped = sorted(set(team_names) - set(to_club))
+    if unmapped:
+        raise ValueError(f"No ClubElo name in CLUBELO_TO_FPL for {unmapped}")
+    return (
+        sides.with_columns(
+            club=team_names.replace_strict(to_club),
+            elo=FCI_ELO_BACKFILL_SLOPE * pl.col("live")
+            + FCI_ELO_BACKFILL_INTERCEPT,
+        )
+        .select(*_RAW_SCHEMA)
+        .sort("date", "club")
+    )
+
+
+def fetch_fci_backfill(session: requests.Session) -> pl.DataFrame:
+    """Download FCI's 2024-25 matches and convert them with ``parse_fci_matches``.
+
+    Raises
+    ------
+    ClubEloUnavailableError
+        If a file can't be fetched.
+    """
+
+    def read(path: str) -> pl.DataFrame:
+        url = _FCI_URL.format(path=path)
+        try:
+            response = session.get(url, timeout=_TIMEOUT)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise ClubEloUnavailableError(
+                f"Could not fetch {url}: {exc}"
+            ) from exc
+        return pl.read_csv(io.BytesIO(response.content), infer_schema=False)
+
+    teams = read("teams/teams.csv").select(
+        pl.col("code").cast(pl.Int64), "name"
+    )
+    matches = pl.concat(
+        read(f"matches/GW{gw}/matches.csv").select(
+            "kickoff_time",
+            "home_team",
+            "away_team",
+            "home_team_elo",
+            "away_team_elo",
+        )
+        for gw in _FCI_GAMEWEEKS
+    )
+    return parse_fci_matches(matches, teams)
+
+
 def to_fpl_teams(raw: pl.DataFrame) -> pl.DataFrame:
     """Map ClubElo club names to FPL team names.
 
@@ -148,9 +271,13 @@ def build_team_elo(
 
     Past pages never change, so each is fetched once and stored in
     ``club_elo_rating``. Today's page is fetched fresh and not stored,
-    since ratings can still move. Dates before ``CLUBELO_PAGES_START``
-    aren't on the site, and future dates have no page yet, so both are
-    skipped and come out with no rating.
+    since ratings can still move. Future dates have no page yet, so they
+    come out with no rating.
+
+    Dates before ``CLUBELO_PAGES_START`` aren't on the site. For 2024-25
+    they're backfilled once from FCI (``fetch_fci_backfill``), one row per
+    club on the day before each of its matches, and stored alongside the
+    pages. Earlier seasons get no rating.
 
     Parameters
     ----------
@@ -176,20 +303,27 @@ def build_team_elo(
     )
     wanted = {d - timedelta(days=1) for d in kickoffs if d is not None}
     too_early = {d for d in wanted if d < CLUBELO_PAGES_START}
-    if too_early:
+    unrated = {d for d in too_early if d < _FCI_BACKFILL_START}
+    if unrated:
         logger.warning(
-            "%d match dates fall before %s, the start of clubelo.com's "
-            "history; they get no rating",
-            len(too_early),
-            CLUBELO_PAGES_START,
+            "%d match dates fall before %s, the start of FCI's Elo; they "
+            "get no rating",
+            len(unrated),
+            _FCI_BACKFILL_START,
         )
     stored = engine.distinct(connection, CLUB_ELO_RATING.name, "date")
+    needs_backfill = bool(too_early - unrated) and not any(
+        d < CLUBELO_PAGES_START for d in stored
+    )
     missing = sorted(d for d in wanted - too_early - stored if d <= today)
     if missing:
         logger.info("Fetching %d clubelo.com date pages", len(missing))
 
     todays: list[pl.DataFrame] = []
     with requests.Session() as session:
+        if needs_backfill:
+            logger.info("Backfilling 2024-25 ratings from FCI")
+            CLUB_ELO_RATING.append(connection, fetch_fci_backfill(session))
         for i, day in enumerate(missing):
             if i:
                 time.sleep(_FETCH_DELAY_SECONDS)

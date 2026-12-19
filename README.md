@@ -171,6 +171,19 @@ clubelo.com's daily ranking pages by `features/elo.py:build_team_elo`, not by
 `main()`. The site keeps only about two years of pages, so a rebuild loses
 ratings that can't be fetched again.
 
+> [!WARNING]
+> **2024-25 GW1–19 Elo is backfilled, not ClubElo's own values.** clubelo.com
+> has no pages before 2024-12-31, so for those match dates `build_team_elo`
+> takes FCI's per-match Elo (`matches.csv`) and converts it at a constant rate,
+> `0.84 × FCI + 333` (`FCI_ELO_BACKFILL_*` in `constants.py`). FCI records
+> ClubElo's live ratings as they were at the time, while the date pages show
+> ClubElo's since-revised history, which squeezes the gaps between clubs to
+> about 84%. The rate was fitted on the overlap in January–May 2025, where it
+> held at 0.82–0.86, but individual clubs still sit about 20 points either side
+> of it, and the step onto the first real page is up to ±34. Every
+> `club_elo_rating` row dated before 2024-12-31 is a backfill. Seasons before
+> 2024-25 have no Elo. See issue #66.
+
 ## Data sources
 
 ### Transfermarkt
@@ -328,7 +341,7 @@ Scoring is measured in the `assists-rate-model` experiment in MLflow. The follow
 
 | Metric | Description |
 |--------|-------------|
-|`poisson_deviance`||
+|`poisson_deviance`|Mean poisson deviance of predicted assists vs observed assists|
 |`brier`||
 |`logloss`||
 |`base_rate_brier`||
@@ -345,7 +358,7 @@ Scoring is measured in the `team-conceding-model` experiment in MLflow. The foll
 
 | Metric | Description |
 |--------|-------------|
-|`poisson_deviance`||
+|`poisson_deviance`|Mean poisson deviance of predicted goals conceded vs goals conceded|
 |`mae`||
 |`calibration`||
 |`clean_sheet_brier`||
@@ -377,7 +390,7 @@ The mode is scored and measured in MLflow under the `goals-rate-model` experimen
 
 | Metric | Description |
 |--------|-------------|
-|`poisson_deviance`||
+|`poisson_deviance`|Mean poisson deviance of predicted goals scored vs observed goals scored|
 |`brier`||
 |`logloss`||
 |`base_rate_brier`||
@@ -394,7 +407,7 @@ The mode is scored and measured in MLflow under the `yellow-cards-rate-model` ex
 
 | Metric | Description |
 |--------|-------------|
-|`poisson_deviance`||
+|`poisson_deviance`|Mean poisson deviance of predicted yellow cards vs observed yellow cards|
 |`brier`||
 |`base_rate_brier`||
 |`skill_score`||
@@ -412,7 +425,7 @@ The mode is scored and measured in MLflow under the `goalkeeper-saves-model` exp
 
 | Metric | Description |
 |--------|-------------|
-|`poisson_deviance`||
+|`poisson_deviance`|Mean poisson deviance of predicted saves vs observed saves|
 |`mae`||
 |`calibration`||
 |`points_mae`||
@@ -428,4 +441,5 @@ is sourced from [FPL Core Insights](https://github.com/olbauday/FPL-Core-Insight
 and point-in-time team and availability snapshots from
 [Randdalf/fplcache](https://github.com/Randdalf/fplcache). All three are
 accessed via the GitHub API using `GITHUB_API_KEY`. Team Elo ratings are
-scraped from ClubElo via [ScraperFC](https://github.com/oseymour/ScraperFC).
+scraped from [ClubElo](http://clubelo.com/)'s daily ranking pages, with
+2024-25 GW1–19 backfilled from FPL Core Insights (see the warning above).

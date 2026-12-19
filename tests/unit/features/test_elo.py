@@ -5,13 +5,18 @@ import polars as pl
 import pytest
 import requests
 
-from fantasy_football.constants import CLUBELO_TO_FPL
+from fantasy_football.constants import (
+    CLUBELO_TO_FPL,
+    FCI_ELO_BACKFILL_INTERCEPT,
+    FCI_ELO_BACKFILL_SLOPE,
+)
 from fantasy_football.features import elo
 from fantasy_football.features.elo import (
     ClubEloUnavailableError,
     build_team_elo,
     fetch_date_page,
     parse_date_page,
+    parse_fci_matches,
 )
 from fantasy_football.storage.tables import CLUB_ELO_RATING, TEAM_FIXTURE
 
@@ -115,6 +120,22 @@ def test_parse_date_page_rejects_a_page_for_another_date() -> None:
         parse_date_page(page, date(2024, 12, 1))
 
 
+def test_parse_date_page_reads_todays_home_page() -> None:
+    """Verify today's page, a redirect to the home page, is accepted.
+
+    Its heading is an empty link to the date rather than the date as text.
+    """
+    day = date(2026, 12, 12)
+    page = _page(day, {"Arsenal": 2023}).replace(
+        f"<h1>{day.isoformat()}</h1>",
+        f'<h1><a href="/{day.isoformat()}/"></a></h1>',
+    )
+
+    assert parse_date_page(page, day)["elo"].to_list() == [2023.0]
+    with pytest.raises(ClubEloUnavailableError, match="outside"):
+        parse_date_page(page, date(2024, 12, 1))
+
+
 def test_parse_date_page_raises_when_no_clubs_found() -> None:
     """Verify a markup change surfaces as an error, not an empty frame."""
     day = date(2025, 5, 24)
@@ -130,7 +151,7 @@ def test_fetch_date_page_sets_a_timeout_and_wraps_errors() -> None:
     session = _FakeSession({}, fail_on=day)
 
     with pytest.raises(ClubEloUnavailableError, match="Could not fetch"):
-        fetch_date_page(day, session)  # type: ignore[arg-type]
+        fetch_date_page(day, session)  # ty: ignore[invalid-argument-type]
 
     assert session.timeouts == [elo._TIMEOUT]
 
@@ -214,8 +235,9 @@ def test_build_team_elo_does_not_store_todays_page(
 def test_build_team_elo_skips_dates_outside_the_site_history(
     db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify pre-window and future pages aren't requested."""
-    _fixtures(db, date(2024, 8, 17), date(2027, 1, 1))
+    """Verify pre-FCI and future dates aren't requested or backfilled."""
+    _fixtures(db, date(2024, 5, 11), date(2027, 1, 1))
+    monkeypatch.setattr(elo, "fetch_fci_backfill", _unexpected_backfill)
     session = _FakeSession({})
     _use_session(monkeypatch, session)
 
@@ -238,6 +260,99 @@ def test_build_team_elo_keeps_progress_before_raising(
         build_team_elo(db, today=date(2026, 1, 1))
 
     assert CLUB_ELO_RATING.load(db)["date"].to_list() == [ok]
+
+
+def _unexpected_backfill(session: object) -> pl.DataFrame:
+    raise AssertionError("FCI backfill should not be fetched")
+
+
+def _fci_matches(*rows: tuple[str, int, float | str, int, float | str]):
+    """FCI matches.csv rows: (kickoff, home code, home elo, away code, ...)."""
+    return pl.DataFrame(
+        [
+            {
+                "kickoff_time": f"{kickoff} 15:00:00",
+                "home_team": str(home),
+                "home_team_elo": str(home_elo),
+                "away_team": str(away),
+                "away_team_elo": str(away_elo),
+            }
+            for kickoff, home, home_elo, away, away_elo in rows
+        ]
+    )
+
+
+_FCI_TEAMS = pl.DataFrame(
+    {"code": [3, 6, 13], "name": ["Arsenal", "Spurs", "Leicester"]}
+)
+
+
+def test_parse_fci_matches_converts_to_the_date_page_scale() -> None:
+    """Verify each side becomes a ClubElo-named row dated the day before.
+
+    Matches from CLUBELO_PAGES_START on, and sides with no rating, are left
+    to the date pages.
+    """
+    matches = _fci_matches(
+        ("2024-08-17", 3, 1900.0, 6, 1800.0),
+        ("2024-12-31", 13, 1600.0, 3, ""),
+        ("2025-01-04", 6, 1800.0, 13, 1600.0),
+    )
+
+    result = parse_fci_matches(matches, _FCI_TEAMS)
+
+    def scaled(live: float) -> float:
+        return FCI_ELO_BACKFILL_SLOPE * live + FCI_ELO_BACKFILL_INTERCEPT
+
+    assert result.to_dicts() == [
+        {"club": "Arsenal", "elo": scaled(1900.0), "date": date(2024, 8, 16)},
+        {
+            "club": "Tottenham",
+            "elo": scaled(1800.0),
+            "date": date(2024, 8, 16),
+        },
+        {
+            "club": "Leicester",
+            "elo": scaled(1600.0),
+            "date": date(2024, 12, 30),
+        },
+    ]
+
+
+def test_parse_fci_matches_rejects_an_unmapped_team() -> None:
+    """Verify a club missing from CLUBELO_TO_FPL raises, not drops."""
+    teams = pl.DataFrame({"code": [3, 99], "name": ["Arsenal", "Oxford"]})
+    matches = _fci_matches(("2024-08-17", 3, 1900.0, 99, 1500.0))
+
+    with pytest.raises(ValueError, match="Oxford"):
+        parse_fci_matches(matches, teams)
+
+
+def test_build_team_elo_backfills_from_fci_once(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify pre-window 2024-25 dates are backfilled, then reused."""
+    eve = date(2024, 8, 16)
+    _fixtures(db, date(2024, 8, 17))
+    calls: list[object] = []
+
+    def fake_backfill(session: object) -> pl.DataFrame:
+        calls.append(session)
+        return pl.DataFrame(
+            {"club": ["Arsenal"], "elo": [1929.0], "date": [eve]}
+        )
+
+    monkeypatch.setattr(elo, "fetch_fci_backfill", fake_backfill)
+    session = _FakeSession({})
+    _use_session(monkeypatch, session)
+
+    first = build_team_elo(db, today=date(2026, 1, 1))
+    second = build_team_elo(db, today=date(2026, 1, 1))
+
+    assert len(calls) == 1
+    assert session.requested == []
+    expected = [{"team": "Arsenal", "elo": 1929.0, "date": eve}]
+    assert first.to_dicts() == second.to_dicts() == expected
 
 
 def test_fpl_aliases_are_unique_across_clubs() -> None:

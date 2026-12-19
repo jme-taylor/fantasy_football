@@ -60,6 +60,19 @@ FIT_THRESHOLD: int = 75
 # dates before this get no ELO rating (see features/elo.py, issue #66).
 CLUBELO_PAGES_START: date = date(2024, 12, 31)
 
+# 2024-25 match dates before CLUBELO_PAGES_START are backfilled from FCI's
+# per-match Elo instead. FCI holds ClubElo's live ratings as they were at
+# the time; the date pages show ClubElo's since-revised history, which
+# squeezes the gaps between clubs. Over Jan-May 2025 the revised rating is
+# a near-constant 0.84x the live one (0.82-0.86 across 55 days), plus an
+# intercept fitted on January 2025, the overlap nearest the gap. Clubs
+# still sit ~20 points either side of this line, so treat backfilled
+# ratings as approximate. Every club_elo_rating row dated before
+# CLUBELO_PAGES_START is a backfill.
+FCI_ELO_BACKFILL_SEASON: str = "2024-2025"
+FCI_ELO_BACKFILL_SLOPE: float = 0.84
+FCI_ELO_BACKFILL_INTERCEPT: float = 333.0
+
 # MLflow experiment for the minutes-played classifier (single experiment;
 # the model is one classifier across all positions, not per-position).
 MINUTES_EXPERIMENT: str = "minutes_played_classification"
