@@ -151,7 +151,7 @@ def test_fetch_date_page_sets_a_timeout_and_wraps_errors() -> None:
     session = _FakeSession({}, fail_on=day)
 
     with pytest.raises(ClubEloUnavailableError, match="Could not fetch"):
-        fetch_date_page(day, session)  # type: ignore[arg-type]
+        fetch_date_page(day, session)  # ty: ignore[invalid-argument-type]
 
     assert session.timeouts == [elo._TIMEOUT]
 

@@ -92,9 +92,14 @@ def parse_date_page(html: str, day: date) -> pl.DataFrame:
             f"{day}; that date is outside the site's history"
         )
     rows = []
-    for cell in soup.select("td.r"):
-        club_cell = cell.parent.find("td", class_="l")
-        if club_cell is None or club_cell.find("a", href="/ENG") is None:
+    for row in soup.select("tr"):
+        club_cell = row.select_one(":scope > td.l")
+        cell = row.select_one(":scope > td.r")
+        if (
+            club_cell is None
+            or cell is None
+            or club_cell.select_one('a[href="/ENG"]') is None
+        ):
             continue
         name = club_cell.select_one("span.Ast")
         # Provisional ratings (lower-league clubs) carry a suffix: "1186p".
