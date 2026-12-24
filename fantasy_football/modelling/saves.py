@@ -5,9 +5,6 @@ from typing import ClassVar, override
 
 import numpy as np
 import polars as pl
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import Pipeline
 
 from fantasy_football.modelling.components import (
     SAVES_DIVISOR,
@@ -19,6 +16,7 @@ from fantasy_football.modelling.conceding import (
     SCORING_MINUTES_FLOOR as CONCEDING_SCORING_FLOOR,
 )
 from fantasy_football.modelling.distributions import PoissonCounts
+from fantasy_football.modelling.estimators import poisson_hgb_pipeline
 from fantasy_football.modelling.metrics import count_poisson_deviance
 from fantasy_football.modelling.points import PositionPointsPredictor
 from fantasy_football.modelling.predictor import ModelSpec
@@ -90,6 +88,10 @@ class SavesRatePredictor(PositionPointsPredictor):
     TRAINING_SEASONS = TRAINING_SEASONS
     OPPOSITION_PREFIX = OPPOSITION_PREFIX
     WEIGHT_COLUMN = "minutes"
+    # Poisson loss, as the conceding head: a count fed straight into a
+    # Poisson survival function, which a squared-error fit respects
+    # neither the non-negativity nor the mean-variance link of.
+    PIPELINE = poisson_hgb_pipeline()
     EXTRA_COLUMNS = (
         "m.saves AS saves",
         "m.minutes AS minutes",
@@ -138,27 +140,6 @@ class SavesRatePredictor(PositionPointsPredictor):
         return (
             f"\n  AND m.minutes >= {MINUTES_FLOOR}"
             "\n  AND m.saves IS NOT NULL"
-        )
-
-    @override
-    def make_pipeline(self) -> Pipeline:
-        """Build the median-imputing Poisson-loss pipeline.
-
-        The conceding head's reasoning on the same shape of target: a
-        count fed straight into a Poisson survival function, which a
-        squared-error fit respects neither the non-negativity nor the
-        mean-variance link of.
-
-        Returns
-        -------
-        sklearn.pipeline.Pipeline
-            Unfitted pipeline ending in a Poisson regressor.
-        """
-        return Pipeline(
-            [
-                ("impute", SimpleImputer(strategy="median")),
-                ("model", HistGradientBoostingRegressor(loss="poisson")),
-            ]
         )
 
     @override

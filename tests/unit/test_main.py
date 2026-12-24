@@ -4,13 +4,19 @@ import duckdb
 import polars as pl
 import pytest
 
+import main
+from fantasy_football.features.elo import ClubEloUnavailableError
 from fantasy_football.storage.tables import (
     PLAYER_SEASON,
     PLAYER_WEEK,
     TM_MARKET_VALUE,
     TM_PLAYER_MAP,
 )
-from main import TM_MAX_VALUE_AGE_DAYS, check_transfermarkt_freshness
+from main import (
+    TM_MAX_VALUE_AGE_DAYS,
+    check_transfermarkt_freshness,
+    load_team_elo,
+)
 
 SEASON = "2024-25"
 
@@ -180,3 +186,36 @@ def test_valuation_dates_are_read_as_dates(
 
     assert newest is not None
     assert isinstance(newest[0], (date, datetime))
+
+
+def test_an_elo_outage_does_not_stop_the_run(
+    db: duckdb.DuckDBPyConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """clubelo.com being down leaves the stored ratings, and carries on."""
+
+    def down(connection, **kwargs) -> None:
+        raise ClubEloUnavailableError("down")
+
+    monkeypatch.setattr(main, "build_team_elo", down)
+
+    load_team_elo(db)
+
+    assert "ClubElo ratings could not be fetched" in caplog.text
+
+
+def test_elo_ingestion_asks_for_the_latest_page(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unplayed fixtures are rated from yesterday's page, so fetch it."""
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        main,
+        "build_team_elo",
+        lambda connection, **kwargs: calls.append(kwargs),
+    )
+
+    load_team_elo(db)
+
+    assert calls == [{"latest": True}]

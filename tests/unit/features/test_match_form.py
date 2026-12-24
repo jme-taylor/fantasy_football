@@ -18,6 +18,7 @@ from fantasy_football.storage.tables import (
     PLAYER_WEEK,
     TEAM_FIXTURE,
 )
+from tests.unit.features.test_shrinkage import _seed_season
 
 SEASON = "2025-26"
 FIRST_KICKOFF = datetime(2025, 8, 16, 14, 0)
@@ -40,6 +41,7 @@ def _build(
     saves: list[int | None] | None = None,
     recoveries: list[int | None] | None = None,
     spine: dict[str, list[int | None]] | None = None,
+    opta: dict[str, list[float | None]] | None = None,
 ) -> duckdb.DuckDBPyConnection:
     """Return a connection holding one player's run of matches.
 
@@ -48,7 +50,8 @@ def _build(
     opponent. Cards go to ``player_match``, the spine that carries them
     for every season; passing ``None`` leaves them unfiled, which is what
     a season no source covers looks like. ``spine`` adds further
-    ``player_match`` columns, such as FPL's defensive counters.
+    ``player_match`` columns, such as FPL's defensive counters, and
+    ``opta`` further ``player_match_opta`` ones.
     """
     connection = get_connection(tmp_path / "test.duckdb")
     count = len(minutes)
@@ -133,6 +136,7 @@ def _build(
                 else {}
             ),
             **({"recoveries": recoveries} if recoveries is not None else {}),
+            **(opta or {}),
         },
     )
     register_lookups(connection)
@@ -170,6 +174,9 @@ def test_feature_columns_covers_every_stat_and_context_column() -> None:
         + len(match_form.MATCH_PER90_STATS)
         + len(match_form.GK_FPL_PER90_STATS)
         + len(match_form.CUMULATIVE_STATS)
+        + len(match_form.LONG_WINDOW_STATS)
+        # Shrunk xG over the short window, the long one and the season.
+        + 3
         + sum(
             len(variant.form_stats) for variant in match_form.DEFCON_VARIANTS
         )
@@ -1172,3 +1179,147 @@ def test_goals_are_windowed_into_a_trailing_rate(tmp_path: Path) -> None:
         )
     finally:
         conn.close()
+
+
+# --- Shrunk xG and the long window -------------------------------------
+
+
+def _with_prior(connection: duckdb.DuckDBPyConnection) -> None:
+    """Seed last season so this season's defender prior is Gamma(4, 20).
+
+    That is a prior mean of 0.2 per 90, worth 1800 minutes of evidence.
+    """
+    _seed_season(connection, "2024-25", [0.1, 0.2, 0.3], first_element=100)
+
+
+def test_a_cameo_chance_is_shrunk_toward_the_prior(tmp_path: Path) -> None:
+    """One big chance in 20 minutes reads as 3.6 raw, barely 0.24 shrunk."""
+    connection = _build(
+        tmp_path, minutes=[20, 90], tackles=[0, 0], xg=[0.8, 0.1]
+    )
+    try:
+        _with_prior(connection)
+        second = match_form.load_match_form(connection).filter(
+            pl.col("gw") == 2
+        )
+
+        assert second["xg_per90_rolling_5"].item() == pytest.approx(3.6)
+        expected = 90 * (4 + 0.8) / (1800 + 20)
+        for column in (
+            "xg_per90_shrunk_rolling_5",
+            "xg_per90_shrunk_rolling_10",
+            "xg_per90_shrunk_season_to_date",
+        ):
+            assert second[column].item() == pytest.approx(expected)
+    finally:
+        connection.close()
+
+
+def test_no_evidence_is_null_not_the_prior_mean(tmp_path: Path) -> None:
+    """Before a first appearance there is nothing to shrink."""
+    connection = _build(tmp_path, minutes=[90], tackles=[0], xg=[0.5])
+    try:
+        _with_prior(connection)
+        first = match_form.load_match_form(connection).filter(
+            pl.col("gw") == 1
+        )
+
+        assert first["xg_per90_shrunk_rolling_5"].item() is None
+        assert first["xg_per90_shrunk_season_to_date"].item() is None
+    finally:
+        connection.close()
+
+
+def test_long_window_reaches_past_the_short_one(tmp_path: Path) -> None:
+    """At gw7 the short window starts at gw2; the long one keeps gw1."""
+    connection = _build(
+        tmp_path,
+        minutes=[90] * 7,
+        tackles=[0] * 7,
+        xg=[0.9] + [0.0] * 6,
+        opta={"touches_opposition_box": [12] + [0] * 6},
+    )
+    try:
+        _with_prior(connection)
+        seventh = match_form.load_match_form(connection).filter(
+            pl.col("gw") == 7
+        )
+
+        assert seventh["xg_per90_shrunk_rolling_5"].item() == pytest.approx(
+            90 * 4 / (1800 + 450)
+        )
+        assert seventh["xg_per90_shrunk_rolling_10"].item() == pytest.approx(
+            90 * (4 + 0.9) / (1800 + 540)
+        )
+        # 12 touches over the six prior appearances' 540 minutes.
+        assert seventh[
+            "touches_opposition_box_per90_rolling_10"
+        ].item() == pytest.approx(2.0)
+    finally:
+        connection.close()
+
+
+def test_inclusive_shrunk_rate_counts_the_current_appearance(
+    tmp_path: Path,
+) -> None:
+    """The forward path's view includes the appearance it is keyed on."""
+    connection = _build(
+        tmp_path, minutes=[90, 90], tackles=[0, 0], xg=[0.3, 0.6]
+    )
+    try:
+        _with_prior(connection)
+        register_match_form(connection, inclusive=True)
+        row = connection.sql(
+            "SELECT xg_per90_shrunk_rolling_5, xg_per90_shrunk_season_to_date "
+            "FROM player_match_form_inclusive WHERE gw = 2"
+        ).fetchone()
+
+        expected = 90 * (4 + 0.9) / (1800 + 180)
+        assert row == pytest.approx((expected, expected))
+    finally:
+        connection.close()
+
+
+def test_season_to_date_shrunk_rate_resets_with_the_season(
+    tmp_path: Path,
+) -> None:
+    """Next season's opener carries the rolling rate but not the season's.
+
+    The rolling windows span seasons by design. The season-to-date rate
+    must not: at the opener there is no evidence from *this* season,
+    which is null, and last season's figure would be a different thing
+    under the same name.
+    """
+    connection = _build(
+        tmp_path, minutes=[90, 90], tackles=[0, 0], xg=[0.3, 0.6]
+    )
+    try:
+        _with_prior(connection)
+        _append(
+            PLAYER_SEASON,
+            connection,
+            {"season": ["2026-27"], "element": [1], "player_code": [999]},
+        )
+        _append(
+            PLAYER_MATCH,
+            connection,
+            {
+                "season": ["2026-27"],
+                "gw": [1],
+                "element": [1],
+                "opponent": [ARSENAL],
+                "is_home": [True],
+                "minutes": [0],
+                "kickoff_time": [datetime(2026, 8, 22, 15, 0)],
+            },
+        )
+        opener = match_form.load_match_form(connection).filter(
+            pl.col("season") == "2026-27"
+        )
+
+        assert opener["xg_per90_shrunk_rolling_5"].item() == pytest.approx(
+            90 * (4 + 0.9) / (1800 + 180)
+        )
+        assert opener["xg_per90_shrunk_season_to_date"].item() is None
+    finally:
+        connection.close()

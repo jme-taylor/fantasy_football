@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from fantasy_football.constants import ROLLING_WINDOW
 from fantasy_football.features.match_form import register_match_form
+from fantasy_football.features.team_elo import register_team_elo
 from fantasy_football.features.team_form import register_team_form
 from fantasy_football.storage.lookups import register_lookups
 
@@ -22,9 +23,10 @@ def register_feature_views(
     connection: "DuckDBPyConnection",
     rolling_window: int = ROLLING_WINDOW,
 ) -> None:
-    """Register the lookup, player-form and team-form views.
+    """Register the lookup, player-form, team-form and team-Elo views.
 
-    Both frames are registered: exclusive and inclusive.
+    Both form frames are registered: exclusive and inclusive. The Elo
+    view has one frame, serving both.
 
     Parameters
     ----------
@@ -38,3 +40,4 @@ def register_feature_views(
     register_team_form(connection, rolling_window)
     register_match_form(connection, rolling_window, inclusive=True)
     register_team_form(connection, rolling_window, inclusive=True)
+    register_team_elo(connection)

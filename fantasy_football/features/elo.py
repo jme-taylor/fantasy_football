@@ -261,6 +261,7 @@ def build_team_elo(
     connection: duckdb.DuckDBPyConnection,
     *,
     today: date | None = None,
+    latest: bool = False,
 ) -> pl.DataFrame:
     """ClubElo ratings in force the day before every fixture.
 
@@ -285,6 +286,11 @@ def build_team_elo(
         An open connection, with ``team_fixture`` populated.
     today: date | None
         Override for the current date, for tests.
+    latest: bool
+        Also fetch and store yesterday's page. An unplayed fixture takes
+        the newest stored rating, and without this that is the page
+        before the last kickoff, which misses that gameweek's results.
+        Yesterday's page is past, so storing it is as safe as any other.
 
     Returns
     -------
@@ -302,6 +308,8 @@ def build_team_elo(
         connection, TEAM_FIXTURE.name, "kickoff_time::DATE"
     )
     wanted = {d - timedelta(days=1) for d in kickoffs if d is not None}
+    if latest:
+        wanted.add(today - timedelta(days=1))
     too_early = {d for d in wanted if d < CLUBELO_PAGES_START}
     unrated = {d for d in too_early if d < _FCI_BACKFILL_START}
     if unrated:
