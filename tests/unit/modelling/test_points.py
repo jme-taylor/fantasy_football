@@ -15,13 +15,16 @@ import polars as pl
 import pytest
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
+from xgboost import XGBRegressor
 
+from fantasy_football.features.match_form import SHRUNK_SEASON_TO_DATE_COLUMN
 from fantasy_football.features.views import register_feature_views
 from fantasy_football.modelling.components import (
     MINUTES_OUTPUTS,
     Component,
     compose,
 )
+from fantasy_football.modelling.estimators import poisson_xgb_pipeline
 from fantasy_football.modelling.folds import (
     ExpandingGameweekFoldStrategy,
     TrainTestSplitStrategy,
@@ -100,12 +103,14 @@ class FrameworkPredictor(PositionPointsPredictor):
     # A season-scoped form column, so the forward path's separate
     # handling of those is exercised here rather than only in the
     # yellow-cards head that reads one in production.
+    # And a season-scoped rate, which resets like the counts but to null.
     PLAYER_FORM_COLUMNS = SavesRatePredictor.PLAYER_FORM_COLUMNS + [
-        "yellow_cards_season_to_date"
+        "yellow_cards_season_to_date",
+        SHRUNK_SEASON_TO_DATE_COLUMN,
     ]
     FEATURES = (
         SavesRatePredictor.FEATURES
-        + ["yellow_cards_season_to_date"]
+        + ["yellow_cards_season_to_date", SHRUNK_SEASON_TO_DATE_COLUMN]
         + list(MINUTES_OUTPUTS)
     )
 
@@ -347,6 +352,50 @@ def test_pipeline_fits_and_predicts_with_nulls(predictor) -> None:
     ).to_pandas()
     pipe.fit(x, [1.0, 2.0, 3.0])
     assert len(pipe.predict(x)) == 3
+
+
+def test_make_pipeline_never_fits_the_template(predictor) -> None:
+    """Each fit gets a fresh clone; the shared template stays unfitted.
+
+    ``PIPELINE`` is a class variable, so fitting it in place would leak
+    one head's model into every instance of that head.
+    """
+    pipe = predictor.make_pipeline()
+    x = pl.DataFrame({name: [1.0, 2.0] for name in predictor.FEATURES})
+    pipe.fit(x.to_pandas(), [1.0, 2.0])
+
+    assert pipe is not predictor.pipeline
+    assert not hasattr(predictor.PIPELINE.named_steps["model"], "estimators_")
+
+
+def test_pipeline_argument_overrides_the_class_default(connection) -> None:
+    """A head built with ``pipeline=`` fits that, not ``PIPELINE``."""
+    own = poisson_xgb_pipeline(n_estimators=3)
+    predictor = FrameworkPredictor(
+        experiment_name="test-pipeline",
+        params={},
+        model_spec=SAVES_SPEC,
+        connection=connection,
+        fold_strategy=ExpandingGameweekFoldStrategy(),
+        pipeline=own,
+    )
+
+    model = predictor.make_pipeline().named_steps["model"]
+
+    assert isinstance(model, XGBRegressor)
+    assert model.n_estimators == 3
+
+
+def test_logged_params_carry_the_estimators_settings(predictor) -> None:
+    """The run records the estimator's settings alongside ``params``."""
+    predictor.params = {"training_seasons": "x"}
+
+    logged = predictor.logged_params()
+
+    assert logged["training_seasons"] == "x"
+    assert logged["model__n_estimators"] == (
+        predictor.pipeline.named_steps["model"].n_estimators
+    )
 
 
 def test_fold_metrics_reports_every_expected_metric(
@@ -1267,6 +1316,73 @@ def test_forward_frame_starts_the_season_to_date_counts_at_zero(
     assert frame[_probe(predictor)].to_list() == [7.0]
     for column in predictor.season_to_date_columns:
         assert frame[column].to_list() == [0.0]
+
+
+def test_forward_frame_leaves_season_scoped_rates_null_at_the_turn(
+    predictor, connection, stub_player_form, forward_fixture, forward_frame
+) -> None:
+    """A season-scoped rate is matched within the season, and never zeroed.
+
+    Training reads it as null at a player's first match of the season --
+    no evidence yet -- so the forward path must too. A zero would read as
+    a player who takes no chances; last season's figure would be the
+    wrong season's.
+    """
+    append_rows(
+        PLAYER_SEASON,
+        connection,
+        [
+            {"season": "2024-25", "element": 9, "player_code": 777},
+            {"season": SEASON, "element": 1, "player_code": 777},
+        ],
+    )
+    register_feature_views(connection)
+    stub_player_form(
+        connection,
+        {
+            "season": ["2024-25"],
+            "element": [9],
+            "rolling_identity": ["777"],
+            "kickoff_time": [GW1_KICKOFF - timedelta(days=365)],
+            SHRUNK_SEASON_TO_DATE_COLUMN: [0.4],
+        },
+        predictor,
+    )
+
+    frame = predictor.build_forward_data(
+        forward_frame([forward_fixture(position=predictor.POSITION)])
+    )
+
+    assert frame[SHRUNK_SEASON_TO_DATE_COLUMN].to_list() == [None]
+
+
+def test_forward_frame_takes_this_seasons_scoped_rate_when_present(
+    predictor, connection, stub_player_form, forward_fixture, forward_frame
+) -> None:
+    """An appearance this season supplies its own season-scoped rate."""
+    append_rows(
+        PLAYER_SEASON,
+        connection,
+        [{"season": SEASON, "element": 1, "player_code": 777}],
+    )
+    register_feature_views(connection)
+    stub_player_form(
+        connection,
+        {
+            "season": ["2024-25", SEASON],
+            "element": [9, 1],
+            "rolling_identity": ["777", "777"],
+            "kickoff_time": [GW1_KICKOFF - timedelta(days=365), GW2_KICKOFF],
+            SHRUNK_SEASON_TO_DATE_COLUMN: [0.4, 0.25],
+        },
+        predictor,
+    )
+
+    frame = predictor.build_forward_data(
+        forward_frame([forward_fixture(position=predictor.POSITION)])
+    )
+
+    assert frame[SHRUNK_SEASON_TO_DATE_COLUMN].to_list() == [0.25]
 
 
 def test_forward_frame_takes_this_season_to_date_counts_when_present(

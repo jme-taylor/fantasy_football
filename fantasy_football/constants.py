@@ -40,6 +40,18 @@ VASTAAV_BRIDGE_SEASONS: list[str] = ["2024-25", "2025-26"]
 
 # Prediction model tunables
 ROLLING_WINDOW: int = 5
+# The longer window a few stats are also rolled over, where five
+# appearances is too few to settle a rate (box touches, shrunk xG).
+LONG_ROLLING_WINDOW: int = 10
+
+# FPL's per-match expected_goals starts at this gameweek of 2022-23. The
+# weeks before it, and every earlier season, are filed as 0 rather than
+# null, so they must be dropped rather than read as "no chances".
+FPL_XG_START: tuple[str, int] = ("2022-23", 16)
+# A player-season needs this many minutes to inform the xG prior. Fewer,
+# and its rate is mostly noise, which the method-of-moments fit would
+# read as between-player spread.
+XG_PRIOR_MIN_MINUTES: int = 900
 
 # The count a player must reach in a match to be paid defensive-
 # contribution points. Defenders need 10 CBIT; midfielders and forwards

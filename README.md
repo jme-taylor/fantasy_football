@@ -166,10 +166,13 @@ from match to gameweek grain, joined onto the current roster for name, club,
 position and price. Its own output (`optimisation_plan.jsonl` and
 `optimisation_plan.md`) is written under `data/transformed/`.
 
-Team Elo ratings live in `club_elo_rating`, scraped on demand from
-clubelo.com's daily ranking pages by `features/elo.py:build_team_elo`, not by
-`main()`. The site keeps only about two years of pages, so a rebuild loses
-ratings that can't be fetched again.
+Team Elo ratings live in `club_elo_rating`, scraped from clubelo.com's daily
+ranking pages by `features/elo.py:build_team_elo`. `main()` runs it after
+loading fixtures, asking for yesterday's page too so unplayed fixtures get the
+latest ratings; if clubelo.com is down it logs the failure and carries on with
+the ratings already stored. The `team_match_elo` feature view reads only the
+stored table, never the network. The site keeps only about two years of pages,
+so a rebuild loses ratings that can't be fetched again.
 
 > [!WARNING]
 > **2024-25 GW1–19 Elo is backfilled, not ClubElo's own values.** clubelo.com
@@ -384,9 +387,19 @@ The defender defcon models is scored and measured in `def-defcon-rate-model` wit
 
 ### Goals
 
-`modelling/goals.py` trains a regression model that predicts the per 90 rate of goals for a player. This is then combined with the expected minutes to create a player's points from goals. 
+`modelling/goals.py` trains a regression model that predicts the per 90 rate of goals for a player. This is then combined with the expected minutes to create a player's points from goals.
 
-The mode is scored and measured in MLflow under the `goals-rate-model` experiment using the following metrics:
+The model is an XGBoost `count:poisson` regressor fitted on goals per 90 and weighted by minutes, so it is a Poisson model of goals with minutes as exposure. Its predictions are always positive. The random forest it replaced gave some real scorers a rate of exactly zero, which the Poisson deviance punishes heavily. There is no imputer: XGBoost routes a missing value down a learned branch, and a null feature here means "no evidence yet". The choice and the features come from `notebooks/261207_goals_improvement.ipynb`. On the single train/test holdout used there, deviance fell from 0.549 to 0.406 and skill rose from 0.045 to 0.105.
+
+Besides the rolling form shared with the other heads, it reads:
+
+- **Shrunk xG per 90** (`xg_per90_shrunk_rolling_5`, `_rolling_10` and `_season_to_date`): the player's xG rate pulled toward his position's typical rate, by an amount that falls as the minutes behind it grow. This stops one big chance in a cameo from reading as an elite striker. The prior is a Gamma per season and position, fitted on FPL's xG for completed seasons before that season only (`features/shrinkage.py`, the `xg_prior` view). The season-to-date version is null at a player's first match of a season.
+- **Box touches per 90 over ten appearances** (`touches_opposition_box_per90_rolling_10`), which settles faster than shots or xG.
+- **ClubElo** (`team_elo`, `opponent_elo`, `elo_diff`): each side's rating from the newest stored page dated before kickoff (`features/team_elo.py`).
+
+The pipeline is set by the head's `PIPELINE` class variable, built by the factories in `modelling/estimators.py`. Any points head can be given a different one through the constructor's `pipeline=` argument, which is how to try a model without subclassing. Each MLflow run logs the estimator's settings as `model__*` parameters.
+
+The model is scored and measured in MLflow under the `goals-rate-model` experiment using the following metrics:
 
 | Metric | Description |
 |--------|-------------|

@@ -15,17 +15,17 @@ copied four times.
 
 import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, override
 
 import numpy as np
 import polars as pl
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.impute import SimpleImputer
+from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 
 from fantasy_football.constants import PRECISION_K_BY_POSITION
 from fantasy_football.features.match_form import (
     NO_FORM_COLUMN,
+    SHRUNK_SEASON_TO_DATE_COLUMN,
     rolling_identity_sql,
 )
 from fantasy_football.features.views import register_feature_views
@@ -34,10 +34,12 @@ from fantasy_football.modelling.components import (
     Component,
     PointsComponent,
 )
+from fantasy_football.modelling.estimators import MODEL_STEP, forest_pipeline
 from fantasy_football.modelling.folds import (
     PREDICTION_COLUMN,
     Fold,
     FoldResult,
+    FoldStrategy,
 )
 from fantasy_football.modelling.metrics import (
     Metrics,
@@ -50,6 +52,7 @@ from fantasy_football.modelling.metrics import (
 )
 from fantasy_football.modelling.predictor import (
     FIT_COLUMN,
+    ModelSpec,
     Predictor,
     feature_json,
 )
@@ -84,6 +87,11 @@ SEASON_TO_DATE_COLUMNS = [
     "yellow_cards_season_to_date",
     "red_cards_season_to_date",
 ]
+
+# Player-form rates that reset each season. Matched within the season
+# like the counts above, but a rate has no zero to start from: a player
+# yet to appear this season has no evidence, which stays null.
+SEASON_SCOPED_RATE_COLUMNS = [SHRUNK_SEASON_TO_DATE_COLUMN]
 
 # How stale the carried form is. Never as-of joined like the rates: the
 # inclusive view reports it against the appearance's own kickoff, which
@@ -275,6 +283,9 @@ class PositionPointsPredictor(Predictor):
     OPPOSITION_COLUMNS: ClassVar[list[str]]
     #: Columns taken from the minutes model's predictions.
     MINUTES_COLUMNS: ClassVar[list[str]]
+    #: Columns read from ``team_match_elo``: each side's ClubElo rating
+    #: going into the fixture. Empty skips the join altogether.
+    ELO_COLUMNS: ClassVar[list[str]] = []
     #: Seasons this position may train on, or None for no restriction.
     TRAINING_SEASONS: ClassVar[tuple[str, ...] | None] = None
     #: Prefix applied to the opposition copies of the team form columns.
@@ -293,8 +304,45 @@ class PositionPointsPredictor(Predictor):
     #: features whose null has a known meaning; everything else is left
     #: to the pipeline's imputer, which learns the fill from the data.
     FEATURE_FILLS: ClassVar[dict[str, float]] = {}
+    #: The unfitted pipeline this head fits, unless the constructor is
+    #: given another. A template: it is cloned before every fit, never
+    #: fitted itself. See :mod:`fantasy_football.modelling.estimators`.
+    PIPELINE: ClassVar[Pipeline] = forest_pipeline()
     #: The frame before the fit-only filter, built once on first use.
     _unfiltered_dataframe: pl.DataFrame | None = None
+
+    def __init__(
+        self,
+        experiment_name: str,
+        params: dict[str, Any],
+        model_spec: ModelSpec,
+        connection: "DuckDBPyConnection",
+        fold_strategy: FoldStrategy,
+        *,
+        pipeline: Pipeline | None = None,
+    ) -> None:
+        """Initialise the head, optionally with a pipeline of its own.
+
+        Parameters
+        ----------
+        experiment_name : str
+            The name of the experiment to log to.
+        params : dict[str, Any]
+            Run parameters, logged alongside the pipeline's own.
+        model_spec : ModelSpec
+            The model spec.
+        connection : duckdb.DuckDBPyConnection
+            The connection to the database.
+        fold_strategy : FoldStrategy
+            The fold strategy to use.
+        pipeline : sklearn.pipeline.Pipeline, optional
+            An unfitted pipeline to fit instead of ``PIPELINE``. Its
+            estimator step must be named ``"model"``.
+        """
+        super().__init__(
+            experiment_name, params, model_spec, connection, fold_strategy
+        )
+        self.pipeline = self.PIPELINE if pipeline is None else pipeline
 
     @property
     def training_positions(self) -> tuple[str, ...]:
@@ -421,7 +469,7 @@ class PositionPointsPredictor(Predictor):
         weights = self.sample_weight(frame)
         if weights is None:
             return {}
-        return {"model__sample_weight": weights}
+        return {f"{MODEL_STEP}__sample_weight": weights}
 
     def minutes_predictions(self, kind: str) -> pl.DataFrame:
         """Return the minutes forecast this prediction kind should read.
@@ -452,12 +500,22 @@ class PositionPointsPredictor(Predictor):
         ]
 
     @property
+    def season_scoped_rate_columns(self) -> list[str]:
+        """Return the player-form rates that reset each season."""
+        return [
+            column
+            for column in self.PLAYER_FORM_COLUMNS
+            if column in SEASON_SCOPED_RATE_COLUMNS
+        ]
+
+    @property
     def player_rolling_columns(self) -> list[str]:
         """Return the player-form columns that span seasons."""
         return [
             column
             for column in self.PLAYER_FORM_COLUMNS
             if column not in SEASON_TO_DATE_COLUMNS
+            and column not in SEASON_SCOPED_RATE_COLUMNS
         ]
 
     def model_frame_sql(self, training: bool = True) -> str:
@@ -509,8 +567,21 @@ class PositionPointsPredictor(Predictor):
         # Joined rather than interpolated one per line: a head that reads
         # no own-team column is legitimate, and a fixed three-line layout
         # would leave a dangling comma behind the empty one.
+        elo = ",\n    ".join(
+            f"elo.{column} AS {column}" for column in self.ELO_COLUMNS
+        )
         form = ",\n    ".join(
-            part for part in (player, own, opposition) if part
+            part for part in (player, own, opposition, elo) if part
+        )
+        elo_join = (
+            """
+LEFT JOIN team_match_elo AS elo
+    ON  elo.season     = m.season
+    AND elo.gw         = m.gw
+    AND elo.team       = pw.team
+    AND elo.opposition = opp_id.team"""
+            if self.ELO_COLUMNS
+            else ""
         )
         extra = "".join(
             f"\n    {selection}," for selection in self.EXTRA_COLUMNS
@@ -598,7 +669,7 @@ LEFT JOIN team_match_form AS opp
     ON  opp.season     = m.season
     AND opp.gw         = m.gw
     AND opp.team       = opp_id.team
-    AND opp.opposition = pw.team{self.extra_joins}
+    AND opp.opposition = pw.team{elo_join}{self.extra_joins}
 WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
 """
 
@@ -616,9 +687,12 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
             ``KEY_COLUMNS``, ``TARGET`` and ``FEATURES``, in that order.
         """
         register_feature_views(self.connection)
+        # Sorted, because the SQL leaves row order free and a seeded
+        # estimator's subsampling depends on it: unsorted, one seed fits a
+        # different model on every run.
         frame = self.fill_features(
             self.connection.sql(self.model_frame_sql()).pl()
-        )
+        ).sort(KEY_COLUMNS)
         return frame.select(
             KEY_COLUMNS + [self.TARGET] + self.frame_columns + self.FEATURES
         )
@@ -656,7 +730,7 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
             register_feature_views(self.connection)
             frame = self.fill_features(
                 self.connection.sql(self.model_frame_sql(training=False)).pl()
-            )
+            ).sort(KEY_COLUMNS)
             flag = [FIT_COLUMN] if FIT_COLUMN in frame.columns else []
             self._unfiltered_dataframe = frame.select(
                 KEY_COLUMNS
@@ -765,24 +839,26 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
         )
 
     def make_pipeline(self) -> Pipeline:
-        """Build the median-imputing random-forest pipeline.
+        """Return a fresh, unfitted copy of this head's pipeline.
 
-        Imputation lives inside the pipeline so it refits per fold on
-        training data only. There is deliberately no scaler: it is a
-        no-op for trees, and the notebook only carried one because it
-        started with a linear model.
+        Cloned rather than returned, so every fold and the final fit start
+        from scratch, and the shared class-level template is never fitted.
 
         Returns
         -------
         sklearn.pipeline.Pipeline
-            Unfitted pipeline ending in a ``RandomForestRegressor``.
+            Unfitted clone of ``self.pipeline``.
         """
-        return Pipeline(
-            [
-                ("impute", SimpleImputer(strategy="median")),
-                ("model", RandomForestRegressor(n_jobs=-1)),
-            ]
-        )
+        return clone(self.pipeline)
+
+    @override
+    def logged_params(self) -> dict[str, Any]:
+        """Return ``params`` plus the estimator's own settings."""
+        model = self.pipeline.named_steps[MODEL_STEP]
+        return self.params | {
+            f"{MODEL_STEP}__{name}": value
+            for name, value in model.get_params(deep=False).items()
+        }
 
     def fold_metrics(
         self, test_df: pl.DataFrame, predicted: Sequence[float]
@@ -914,7 +990,7 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
             frame,
             player_form,
             ["rolling_identity", "season"],
-            self.season_to_date_columns,
+            self.season_to_date_columns + self.season_scoped_rate_columns,
         ).with_columns(
             [
                 pl.col(column).fill_null(0.0)
@@ -938,6 +1014,19 @@ WHERE m.minutes IS NOT NULL{seasons}{self.row_filter}{fit_only}
         frame = asof_form(
             frame, opposition, ["opponent_name"], self.opposition_feature_names
         )
+        if self.ELO_COLUMNS:
+            # A fixture attribute, not form: the view already covers
+            # unplayed fixtures, so it joins on the fixture itself.
+            elo = self.connection.sql(
+                "SELECT season, gw, team, opposition AS opponent_name, "
+                + ", ".join(self.ELO_COLUMNS)
+                + " FROM team_match_elo"
+            ).pl()
+            frame = frame.join(
+                elo,
+                on=["season", "gw", "team", "opponent_name"],
+                how="left",
+            )
         frame = frame.with_columns(pl.col("is_home").cast(pl.Float64))
         # Read off the row's own position rather than stamped from
         # POSITION: the forward frame was filtered to the served

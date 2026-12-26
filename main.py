@@ -30,6 +30,10 @@ from fantasy_football.extraction.seasons import (
     source_for_season,
 )
 from fantasy_football.extraction.snapshot import load_player_snapshot
+from fantasy_football.features.elo import (
+    ClubEloUnavailableError,
+    build_team_elo,
+)
 from fantasy_football.logging_config import configure_logging
 from fantasy_football.modelling.assists import (
     ASSISTS_SPEC,
@@ -196,9 +200,10 @@ def load_match_level_stats(
     The two sources are independent, so a failure in one must not stop
     the other: Vaastav is a frozen historic archive whose repo may go
     away entirely, while FCI is the only source for the current season.
-    Failures are logged and swallowed here because neither table feeds
-    the prediction pipeline yet -- nothing downstream breaks if one is
-    stale, and aborting the whole run would be a worse trade.
+    Failures are logged and swallowed here because a stale table breaks
+    nothing downstream: the goals head's xG prior reads only completed
+    seasons of the Vaastav table, and aborting the whole run would be a
+    worse trade.
 
     Parameters
     ----------
@@ -224,6 +229,29 @@ def load_match_level_stats(
                 "affected table is stale, not corrupt.",
                 name,
             )
+
+
+def load_team_elo(connection: "DuckDBPyConnection") -> None:
+    """Bring the stored ClubElo ratings up to date.
+
+    Fetches the page before every fixture not yet stored, plus
+    yesterday's, which is what unplayed fixtures are rated from. A
+    failure is logged and swallowed: clubelo.com has no API right now
+    (issue #66), and the stored ratings, stale by a few days, are a far
+    better input than no run at all.
+
+    Parameters
+    ----------
+    connection : duckdb.DuckDBPyConnection
+        Open connection to the database, with ``team_fixture`` loaded.
+    """
+    try:
+        build_team_elo(connection, latest=True)
+    except ClubEloUnavailableError:
+        logger.exception(
+            "ClubElo ratings could not be fetched; continuing on the "
+            "ratings already stored."
+        )
 
 
 def check_prior_season_loaded(
@@ -491,6 +519,7 @@ def main(
         DataExtractor().load_immutable_seasons(connection, CURRENT_SEASON)
         update_current_season(CURRENT_SEASON, connection)
         load_fixtures(connection, CURRENT_SEASON)
+        load_team_elo(connection)
         load_player_match_data(CURRENT_SEASON, connection)
         load_match_level_stats(connection, CURRENT_SEASON)
         load_player_availability_data(connection, CURRENT_SEASON)

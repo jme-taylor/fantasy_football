@@ -232,6 +232,35 @@ def test_build_team_elo_does_not_store_todays_page(
     assert CLUB_ELO_RATING.load(db).is_empty()
 
 
+def test_build_team_elo_stores_yesterdays_page_when_asked(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ``latest`` stores yesterday's page for unplayed fixtures.
+
+    Without it the newest stored rating is the eve of the last kickoff,
+    which misses that gameweek's results.
+    """
+    today = date(2026, 12, 11)
+    eve = date(2026, 12, 5)
+    yesterday = date(2026, 12, 10)
+    _fixtures(db, date(2026, 12, 6))
+    session = _FakeSession(
+        {
+            eve: _page(eve, {"Arsenal": 2030}),
+            yesterday: _page(yesterday, {"Arsenal": 2039}),
+        }
+    )
+    _use_session(monkeypatch, session)
+
+    build_team_elo(db, today=today, latest=True)
+
+    assert sorted(session.requested) == [eve, yesterday]
+    assert sorted(CLUB_ELO_RATING.load(db)["date"].to_list()) == [
+        eve,
+        yesterday,
+    ]
+
+
 def test_build_team_elo_skips_dates_outside_the_site_history(
     db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

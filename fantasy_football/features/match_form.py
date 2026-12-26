@@ -60,11 +60,16 @@ import polars as pl
 
 from fantasy_football.constants import (
     DEFCON_THRESHOLD_BY_POSITION,
+    LONG_ROLLING_WINDOW,
     ROLLING_WINDOW,
 )
 from fantasy_football.features.naming import (
     FALLBACK_IDENTITY_PREFIX,
     rolling_column_name,
+)
+from fantasy_football.features.shrinkage import (
+    register_xg_prior,
+    shrunk_rate_sql,
 )
 from fantasy_football.features.team_form import (
     penalty_exposure_sql,
@@ -210,6 +215,19 @@ RATE_STATS: tuple[str, ...] = (
     *OPTA_RATE_STATS,
     *MATCH_RATE_STATS,
 )
+
+# FCI stats rated over ``LONG_ROLLING_WINDOW`` appearances only. Box
+# touches settle slower than five appearances allow, and are kept out of
+# ``PER90_STATS`` so they do not move ``covered_seasons``.
+LONG_WINDOW_STATS: tuple[str, ...] = ("touches_opposition_box",)
+
+# The stat shrunk toward its position's prior, over the short window,
+# the long window and the season to date. See ``features/shrinkage.py``.
+SHRUNK_STAT = "xg"
+
+#: The season-scoped shrunk rate. Null at a player's first match of a
+#: season, never carried over from the last one.
+SHRUNK_SEASON_TO_DATE_COLUMN = f"{SHRUNK_STAT}_per90_shrunk_season_to_date"
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +494,26 @@ def cumulative_column_name(stat: str) -> str:
     return f"{stat}_season_to_date"
 
 
+def shrunk_column_names(rolling_window: int) -> list[str]:
+    """Return the cross-season shrunk rate columns, short window first.
+
+    Parameters
+    ----------
+    rolling_window : int
+        Number of preceding appearances in the short window.
+
+    Returns
+    -------
+    list[str]
+        For example ``["xg_per90_shrunk_rolling_5",
+        "xg_per90_shrunk_rolling_10"]``.
+    """
+    return [
+        rolling_column_name(f"{SHRUNK_STAT}_per90_shrunk", window)
+        for window in (rolling_window, LONG_ROLLING_WINDOW)
+    ]
+
+
 def feature_columns(rolling_window: int = ROLLING_WINDOW) -> list[str]:
     """Return every feature column the view adds, in view order.
 
@@ -491,6 +529,12 @@ def feature_columns(rolling_window: int = ROLLING_WINDOW) -> list[str]:
     """
     return (
         [per90_column_name(stat, rolling_window) for stat in RATE_STATS]
+        + [
+            per90_column_name(stat, LONG_ROLLING_WINDOW)
+            for stat in LONG_WINDOW_STATS
+        ]
+        + shrunk_column_names(rolling_window)
+        + [SHRUNK_SEASON_TO_DATE_COLUMN]
         + [cumulative_column_name(stat) for stat in CUMULATIVE_STATS]
         + [
             name
@@ -596,6 +640,30 @@ def _defcon_windowed_sql(variant: DefconVariant, rolling_window: int) -> str:
     stddev_samp(a.{count}) OVER form AS {spread}"""
 
 
+def _per90_sql(stat: str, window: str) -> str:
+    """Return a stat's per-90 rate over a named window.
+
+    Each stat gets its own denominator: only the minutes of appearances
+    where it is published. See the module docstring.
+    """
+    return (
+        f"90.0 * sum(a.{stat}) OVER {window} "
+        f"/ nullif(sum(CASE WHEN a.{stat} IS NOT NULL THEN a.minutes END) "
+        f"OVER {window}, 0)"
+    )
+
+
+def _shrunk_sql(window: str) -> str:
+    """Return the shrunk xG per 90 over a named window."""
+    return shrunk_rate_sql(
+        f"sum(a.{SHRUNK_STAT}) OVER {window}",
+        f"sum(CASE WHEN a.{SHRUNK_STAT} IS NOT NULL THEN a.minutes END) "
+        f"OVER {window}",
+        "a.xg_prior_alpha",
+        "a.xg_prior_beta",
+    )
+
+
 def form_sql(
     rolling_window: int = ROLLING_WINDOW, inclusive: bool = False
 ) -> str:
@@ -617,6 +685,7 @@ def form_sql(
         ``opta_match``.
     """
     validate_stats(OPTA_RATE_STATS)
+    validate_stats(LONG_WINDOW_STATS)
     validate_stats(MATCH_RATE_STATS, source="player_match")
     validate_stats(CUMULATIVE_STATS, source="player_match")
     for variant in DEFCON_VARIANTS:
@@ -644,10 +713,29 @@ def form_sql(
         for variant in DEFCON_VARIANTS
     )
     rates = ",\n        ".join(
-        f"90.0 * sum(a.{stat}) OVER form "
-        f"/ nullif(sum(CASE WHEN a.{stat} IS NOT NULL THEN a.minutes END) "
-        f"OVER form, 0) AS {per90_column_name(stat, rolling_window)}"
-        for stat in RATE_STATS
+        [
+            f"{_per90_sql(stat, 'form')} "
+            f"AS {per90_column_name(stat, rolling_window)}"
+            for stat in RATE_STATS
+        ]
+        + [
+            f"{_per90_sql(stat, 'form_long')} "
+            f"AS {per90_column_name(stat, LONG_ROLLING_WINDOW)}"
+            for stat in LONG_WINDOW_STATS
+        ]
+        + [
+            f"{_shrunk_sql(window)} AS {name}"
+            for window, name in zip(
+                ("form", "form_long"),
+                shrunk_column_names(rolling_window),
+                strict=True,
+            )
+        ]
+    )
+    # The appearance's own season's prior, joined in ``appearances``:
+    # fitted only on the seasons before it, so never on this window.
+    shrunk_season_to_date = (
+        f"{_shrunk_sql('season_to_date')} AS {SHRUNK_SEASON_TO_DATE_COLUMN}"
     )
     # Season-scoped and offset by one, so a booking counts towards every
     # later match in the season but never towards its own.
@@ -670,6 +758,7 @@ def form_sql(
             else f"o.{stat}"
             for stat in OPTA_RATE_STATS
         ]
+        + [f"o.{stat}" for stat in LONG_WINDOW_STATS]
         + [
             f"m.{stat}"
             for stat in dict.fromkeys((*MATCH_RATE_STATS, *CUMULATIVE_STATS))
@@ -696,6 +785,8 @@ appearances AS (
         {pen},
         tp.team_pen_attempts_season_to_date,
         tp.team_matches_season_to_date,
+        prior.alpha AS xg_prior_alpha,
+        prior.beta AS xg_prior_beta,
         {stat_columns}
     FROM player_match AS m
     LEFT JOIN player_season AS s
@@ -721,6 +812,9 @@ appearances AS (
         AND tp.gw         = m.gw
         AND tp.team       = pw.team
         AND tp.opposition = opp_id.team
+    LEFT JOIN xg_prior AS prior
+        ON  prior.season   = m.season
+        AND prior.position = pw.position
     WHERE m.minutes > 0
 )"""
     if inclusive:
@@ -741,6 +835,7 @@ SELECT
     a.minutes,
     a.total_points,
     {rates},
+    {shrunk_season_to_date},
     {totals},
     {defcon_windowed},
     {penalty_exposure} AS {PENALTY_EXPOSURE_COLUMN},
@@ -756,6 +851,11 @@ WINDOW
         ORDER BY a.kickoff_time
         {window_frame(rolling_window, inclusive)}
     ),
+    form_long AS (
+        PARTITION BY a.rolling_identity
+        ORDER BY a.kickoff_time
+        {window_frame(LONG_ROLLING_WINDOW, inclusive)}
+    ),
     season_to_date AS (
         PARTITION BY a.rolling_identity, a.season
         ORDER BY a.kickoff_time
@@ -766,13 +866,19 @@ WINDOW
     # they are computed in the same CTE and carried by the same as-of
     # join. Emitting them on the inclusive view alone would leave the
     # forward path working and training unable to bind at all.
-    rate_names = [
-        per90_column_name(stat, rolling_window) for stat in RATE_STATS
-    ] + [
-        name
-        for variant in DEFCON_VARIANTS
-        for name in variant.form_columns(rolling_window)
-    ]
+    rate_names = (
+        [per90_column_name(stat, rolling_window) for stat in RATE_STATS]
+        + [
+            per90_column_name(stat, LONG_ROLLING_WINDOW)
+            for stat in LONG_WINDOW_STATS
+        ]
+        + shrunk_column_names(rolling_window)
+        + [
+            name
+            for variant in DEFCON_VARIANTS
+            for name in variant.form_columns(rolling_window)
+        ]
+    )
     carried_rates = ",\n    ".join(f"p.{name}" for name in rate_names)
     # Season-scoped: a player whose last appearance was last season
     # starts this one on nil rather than inheriting its closing tally,
@@ -792,6 +898,7 @@ form AS (
         a.season,
         a.kickoff_time,
         {rates},
+        {shrunk_season_to_date},
         {totals},
         {defcon_windowed},
         {penalty_exposure} AS {PENALTY_EXPOSURE_COLUMN},
@@ -803,6 +910,11 @@ form AS (
             PARTITION BY a.rolling_identity
             ORDER BY a.kickoff_time
             {window_frame(rolling_window, True)}
+        ),
+        form_long AS (
+            PARTITION BY a.rolling_identity
+            ORDER BY a.kickoff_time
+            {window_frame(LONG_ROLLING_WINDOW, True)}
         ),
         season_to_date AS (
             PARTITION BY a.rolling_identity, a.season
@@ -837,6 +949,11 @@ SELECT
     f.total_points,
     {carried_rates},
     {carried_totals},
+    -- Season-scoped like the totals, but a rate rather than a count: at
+    -- a player's first match of the season there is no evidence yet,
+    -- which is null, not zero.
+    CASE WHEN p.season = f.season THEN p.{SHRUNK_SEASON_TO_DATE_COLUMN} END
+        AS {SHRUNK_SEASON_TO_DATE_COLUMN},
     -- Not season-guarded, unlike the card totals above. A card count is
     -- a running tally that resets; penalty duty is a standing role that
     -- does not, so an early-season row is better served by last
@@ -884,6 +1001,7 @@ def register_match_form(
     # a player's share of his club's penalties needs his team-mates'
     # attempts, which is a team-level aggregation and lives there.
     register_team_penalty_form(connection)
+    register_xg_prior(connection)
     view = _INCLUSIVE_VIEW_NAME if inclusive else _VIEW_NAME
     connection.execute(
         f"CREATE OR REPLACE TEMP VIEW {view} AS "

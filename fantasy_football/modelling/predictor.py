@@ -191,6 +191,15 @@ class Predictor(ABC):
         self._scoring_dataframe: pl.DataFrame | None = None
         mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
 
+    def logged_params(self) -> dict[str, Any]:
+        """Return the parameters a training run records in MLflow.
+
+        ``params`` by default. A head whose estimator is a value rather
+        than code extends this with the estimator's own settings, which
+        ``params`` never reaches.
+        """
+        return self.params
+
     @abstractmethod
     def build_training_data(self) -> pl.DataFrame:
         """Build the training dataset for the predictor.
@@ -444,7 +453,7 @@ class Predictor(ABC):
                 for key, value in self.slice_metrics(per_fold).items()
             }
             final_model = self.train_final(self._model_dataframe)
-            mlflow.log_params(self.params)
+            mlflow.log_params(self.logged_params())
             for step, result in enumerate(per_fold):
                 for key, value in loggable(
                     {

@@ -7,10 +7,15 @@ import numpy as np
 import polars as pl
 from sklearn.metrics import brier_score_loss, log_loss
 
+from fantasy_football.constants import LONG_ROLLING_WINDOW, ROLLING_WINDOW
 from fantasy_football.features.match_form import (
     NO_FORM_COLUMN,
     PENALTY_EXPOSURE_COLUMN,
+    SHRUNK_SEASON_TO_DATE_COLUMN,
+    per90_column_name,
+    shrunk_column_names,
 )
+from fantasy_football.features.team_elo import ELO_COLUMNS
 from fantasy_football.modelling.components import (
     GOALS_POINTS_BY_POSITION,
     Component,
@@ -20,6 +25,7 @@ from fantasy_football.modelling.defcon import (
     MINUTES_FLOOR as DEFCON_MINUTES_FLOOR,
 )
 from fantasy_football.modelling.distributions import PoissonCounts
+from fantasy_football.modelling.estimators import poisson_xgb_pipeline
 from fantasy_football.modelling.metrics import (
     count_poisson_deviance,
     top_decile_ratio,
@@ -64,6 +70,30 @@ TRAINING_SEASONS = FCI_SEASONS
 # goals term.
 MINUTES_FLOOR = 30
 SCORING_MINUTES_FLOOR = DEFCON_MINUTES_FLOOR
+
+#: The shallow setting from notebooks/261207_goals_improvement.ipynb,
+#: the best of the three compared there. Seeded, so a retrain on the
+#: same data reproduces the model.
+GOALS_XGB_PARAMS: dict[str, object] = {
+    "n_estimators": 400,
+    "learning_rate": 0.03,
+    "max_depth": 3,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    # With minutes as weights a leaf's hessian is roughly minutes times
+    # rate, so 10 is about one full match's worth of evidence.
+    "min_child_weight": 10,
+    "random_state": 0,
+    "n_jobs": -1,
+}
+
+# Chance quality and volume settled over more than five appearances,
+# where one big chance in a cameo cannot pass for an elite striker.
+_SHRUNK_COLUMNS = [
+    *shrunk_column_names(ROLLING_WINDOW),
+    SHRUNK_SEASON_TO_DATE_COLUMN,
+]
+_BOX_TOUCHES = per90_column_name("touches_opposition_box", LONG_ROLLING_WINDOW)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +148,14 @@ class GoalsRatePredictor(PositionPointsPredictor):
         "m.minutes AS minutes",
     )
     # A null flag means the form join missed entirely, which is the same
-    # thing the flag exists to report. Left to the imputer it would come
-    # back as the population median instead.
+    # thing the flag exists to report. Left alone it would read as a
+    # third state the model never sees in training.
     FEATURE_FILLS: ClassVar[dict[str, float]] = {NO_FORM_COLUMN: 1.0}
+    # A Poisson rate with minutes as exposure, so never exactly zero: the
+    # forest it replaced put real scorers at 0, which the deviance prices
+    # at ~41 apiece. No imputer, since a null shrunk rate means "no
+    # evidence" and the trees learn where that goes.
+    PIPELINE = poisson_xgb_pipeline(**GOALS_XGB_PARAMS)
 
     FEATURES = [
         "is_home",
@@ -130,10 +165,13 @@ class GoalsRatePredictor(PositionPointsPredictor):
         "xg_per90_rolling_5",
         "xa_per90_rolling_5",
         PENALTY_EXPOSURE_COLUMN,
+        *_SHRUNK_COLUMNS,
+        _BOX_TOUCHES,
         "xg_for_rolling_5",
         "goals_for_rolling_5",
         "xg_against_rolling_5",
         "goals_against_rolling_5",
+        *ELO_COLUMNS,
     ]
 
     PLAYER_FORM_COLUMNS = [
@@ -142,7 +180,10 @@ class GoalsRatePredictor(PositionPointsPredictor):
         "xg_per90_rolling_5",
         "xa_per90_rolling_5",
         PENALTY_EXPOSURE_COLUMN,
+        *_SHRUNK_COLUMNS,
+        _BOX_TOUCHES,
     ]
+    ELO_COLUMNS: ClassVar[list[str]] = list(ELO_COLUMNS)
     OWN_TEAM_COLUMNS = ["xg_for_rolling_5", "goals_for_rolling_5"]
     OPPOSITION_COLUMNS = ["xg_against_rolling_5", "goals_against_rolling_5"]
     MINUTES_COLUMNS: ClassVar[list[str]] = []

@@ -10,6 +10,7 @@ into a defenders-only one with almost no goals in it.
 
 import polars as pl
 import pytest
+from xgboost import XGBRegressor
 
 from fantasy_football.modelling.components import (
     GOALS_POINTS_BY_POSITION,
@@ -462,3 +463,61 @@ def test_metrics_are_reported_for_no_form_rows_separately(
     assert sliced["with_form_rows"] == 1.0
     assert "no_form_brier" in sliced
     assert "with_form_brier" in sliced
+
+
+# --- The estimator -----------------------------------------------------
+
+
+def test_fits_a_poisson_xgboost_with_no_imputer(connection) -> None:
+    """Goals are a count with minutes as exposure, and nulls mean something.
+
+    A squared-error forest put real scorers at exactly zero; an imputer
+    would turn "no evidence yet" into the population median.
+    """
+    pipe = _predictor(
+        GoalsRatePredictor, GOALS_SPEC, connection
+    ).make_pipeline()
+
+    assert [name for name, _ in pipe.steps] == ["model"]
+    assert isinstance(pipe.named_steps["model"], XGBRegressor)
+    assert pipe.named_steps["model"].objective == "count:poisson"
+
+
+def test_pipeline_predicts_positive_rates_through_nulls(connection) -> None:
+    """Fits on null features, predicts above zero, and records its inputs.
+
+    The recorded names are what the registry's drift check compares a
+    production model against, so they must survive the missing imputer.
+    """
+    pipe = _predictor(
+        GoalsRatePredictor, GOALS_SPEC, connection
+    ).make_pipeline()
+    rows = 40
+    x = pl.DataFrame(
+        {
+            name: [None if i % 3 == 0 else float(i % 5) for i in range(rows)]
+            for name in GoalsRatePredictor.FEATURES
+        }
+    ).to_pandas()
+    y = [float(i % 4 == 0) for i in range(rows)]
+
+    pipe.fit(x, y, model__sample_weight=[90.0] * rows)
+
+    assert (pipe.predict(x) > 0).all()
+    assert list(pipe.named_steps["model"].feature_names_in_) == list(
+        GoalsRatePredictor.FEATURES
+    )
+
+
+def test_reads_shrunk_xg_box_touches_and_elo() -> None:
+    """The features the improvement notebook found worth their place."""
+    for column in (
+        "xg_per90_shrunk_rolling_5",
+        "xg_per90_shrunk_rolling_10",
+        "xg_per90_shrunk_season_to_date",
+        "touches_opposition_box_per90_rolling_10",
+        "team_elo",
+        "opponent_elo",
+        "elo_diff",
+    ):
+        assert column in GoalsRatePredictor.FEATURES
